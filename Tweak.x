@@ -245,6 +245,11 @@ static BOOL MKAnySectionReplaces(void);
 static MKLocationMode MKLocationModeForBid(NSString *bid);
 static BOOL MKHideNamesForView(UIView *v);
 static Class MKSBIconViewClass(void);   // v2.0.66.121: 提前声明, 供 MKHideNamesForView(L347) 在 L1080 定义前调用
+// v2.0.66.131 (P0): 弱引用表取值统一入口 —— 定义于 MKIconRootWindows 之前(~L4202)。
+//   本文件前部(MKRemoveAllIndicators)也要用, 故必须在此前置声明, 否则 -Werror 报
+//   implicit-function-declaration。
+static SBIconView *MKSafeWeakIconViewForBid(NSString *bid);
+static NSDictionary *MKLiveIconViewsByBid(void);
 
 // v1.6.75: 锁屏后兜底「解锁复原」定时器句柄（不依赖 iOS 解锁通知/布局事件）
 static dispatch_source_t sUnlockTimer = NULL;
@@ -567,8 +572,13 @@ static void MKRemoveAllIndicators(void) {
     if (sHiddenLabelToBid) [sHiddenLabelToBid removeAllObjects]; // v2.0.7+GAP-FIX: 同步清空指针表
     // v2.0.30: 清掉所有 iconView 上我们此前脱离的小黄点孤儿（系统会自建原 label 点）
     if (sBidToIconView) {
-        NSArray *ivs = [[sBidToIconView objectEnumerator] allObjects];
-        for (id iv in ivs) { if (iv) MKRestoreBetaOrphan((UIView *)iv); }
+        // v2.0.66.131 (P0): 不再直接遍历 weak value —— 遍历途中视图被回收时
+        //   objc_retain 会踩到已释放对象(.130 SpringBoard UAF 崩点同型)。
+        //   改为遍历 strong key(bid), 经统一入口取值 + 三重存活校验。
+        for (NSString *b in [[sBidToIconView keyEnumerator] allObjects]) {
+            UIView *iv = (UIView *)MKSafeWeakIconViewForBid(b);
+            if (iv) MKRestoreBetaOrphan(iv);
+        }
     }
 }
 // v1.6.71: 改为隐藏/恢复所有 overlay（而非逐个 indicator）。
@@ -4199,6 +4209,59 @@ static void MKClearPendingInView(UIView *root) {
 //   【拿它取 window】, 遍历仍是从 window 起的全树 BFS → 实例仍是全量、仍走已验证路径。
 // 只增不减(官方 windows 全部保留 + 去重), 向后完全兼容; 表为空时退化为原行为。
 // 视图已脱离窗口时 .window 返回 nil, 自然被过滤 —— 不会引入野指针根。
+// ────────────────────────────────────────────────────────────────────
+// v2.0.66.131 (P0) 弱引用表取值统一加固 —— 堵 .130 的 objc_retain UAF
+// ────────────────────────────────────────────────────────────────────
+// 崩溃事实(SpringBoard .ips, 2026-11-21 16:09, 主线程):
+//   objc_retain + 16 ← RunningDotIndicator.dylib + 0x8E7C ← main queue
+//   far = 0x102c88588 落在 MobileSafety 与 Choicy 之间的未映射空洞 = 典型 UAF。
+//   反汇编: 0x8E64 函数入口第一条指令即 objc_retain 调用方传入的对象;
+//   传入 block 捕获 1 个指针, invoke(0xA518) 含 "SBIconScrollView"/"SBDock"
+//   分区判据字符串 ⇒ 切模式批量路径从 sBidToIconView(strongToWeak) 取出的
+//   SBIconView 在 retain 之前已被系统回收。
+//
+// 前置声明: MKLiveIconViewsByBid 定义早于 MKIconRootWindows, -Werror 要求先声明。
+static NSArray *MKIconRootWindows(void);
+
+// 加固: 所有 sBidToIconView 读取点必须经本入口。三重校验(任一失败返回 nil,
+//   调用方走各自的缓存/树遍历兜底):
+//    ① 类型必须是 SBIconView;
+//    ② 仍在视图树内(window + superview 非空) —— 已脱离 = 正在回收;
+//    ③ MKGetCachedBid 若非空必须与请求 bid 一致 —— 防回收复用串位。
+//   校验通过后返回 strong 局部, ARC 在使用期间全程持有, 不会中途死亡。
+static SBIconView *MKSafeWeakIconViewForBid(NSString *bid) {
+    if (!bid.length || !sBidToIconView) return nil;
+    SBIconView *iv = [sBidToIconView objectForKey:bid];
+    if (!iv || ![iv isKindOfClass:MKSBIconViewClass()]) return nil;
+    if (!iv.window || !iv.superview) return nil;
+    NSString *liveBid = MKGetCachedBid(iv);
+    if (liveBid.length && ![liveBid isEqualToString:bid]) return nil;
+    return iv;
+}
+
+// 从【当前活着的视图树】按 bid 收集 SBIconView —— 完全不读 sBidToIconView 弱表。
+// 用途: 切模式批量重藏名(MKRehideNamesForModeSwitch)。那里 iv 只用于
+//   "拿 live label 主动藏" + "逐 icon 判分区", 二者都要求 iv 此刻真在视图树上;
+//   从树 BFS 拿到的实例天然满足, 且由 NSDictionary 强持有, 不会在 block 执行途中死亡。
+// 离屏页(不在树上)不进本 map —— 它们此刻没有可见 label, 翻到那页时
+//   didMoveToWindow / MKUpdate 会按 sHiddenBids 权威补藏, 无需弱表兜底。
+static NSDictionary *MKLiveIconViewsByBid(void) {
+    NSMutableDictionary *map = [NSMutableDictionary dictionary];
+    for (UIWindow *w in MKIconRootWindows()) {
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+        while (stack.count > 0) {
+            UIView *cur = [stack lastObject];
+            [stack removeLastObject];
+            if ([cur isKindOfClass:MKSBIconViewClass()]) {
+                NSString *b = MKGetCachedBid((SBIconView *)cur);
+                if (b.length && !map[b]) map[b] = cur;
+            }
+            [stack addObjectsFromArray:cur.subviews];
+        }
+    }
+    return map;
+}
+
 static NSArray *MKIconRootWindows(void) {
     NSMutableArray *roots = [NSMutableArray array];
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
@@ -4211,8 +4274,9 @@ static NSArray *MKIconRootWindows(void) {
         }
     }
     if (sBidToIconView) {
-        for (UIView *iv in [[sBidToIconView objectEnumerator] allObjects]) {
-            UIWindow *w = iv.window;
+        // v2.0.66.131 (P0): 遍历 strong key(bid) + 统一存活校验, 不直接枚举 weak value。
+        for (NSString *b in [[sBidToIconView keyEnumerator] allObjects]) {
+            UIWindow *w = MKSafeWeakIconViewForBid(b).window;
             if (w && ![roots containsObject:w]) [roots addObject:w];
         }
     }
@@ -4284,9 +4348,10 @@ static void MKRefreshIconForBundleID(NSString *bid) {
         // iOS 16 SpringBoard 在文件夹/滚动/转场等活跃态下，主屏图标视图常不在
         // [UIApplication sharedApplication].windows 的常规遍历可达路径，导致刷新落空、
         // 活跃态下指示器永远建不出来（静止态靠 layoutSubviews 才偶尔建成）。
-        if (!sBidToIconView) sBidToIconView = [NSMapTable strongToWeakObjectsMapTable];
-        SBIconView *regView = [sBidToIconView objectForKey:bid];
-        if (regView && [regView isKindOfClass:MKSBIconViewClass()]) {
+        // v2.0.66.131 (P0): 统一弱表取值入口(类型/存活/bid 归属三重校验)。
+        //   校验失败的旧实例自然落到下方窗口 BFS 兜底, 不再对已回收视图调 MKUpdate。
+        SBIconView *regView = MKSafeWeakIconViewForBid(bid);
+        if (regView) {
             NSString *regBid = MKGetCachedBid(regView);
             if (regBid && [regBid isEqualToString:bid]) {
                 
@@ -4843,13 +4908,24 @@ static void MKMigrateIndicatorsInPlace(MKConfig *cfg) {
 //  ⇒ 在设置里切模式时, MKRefreshAllIcons 够不到的那些图标视图(离屏页/转场态)跑不到 MKUpdate,
 //    其 bid 就进不了 sHiddenBids → 所有源级钩子都不认它 → 名字一直亮到用户翻到那一页。
 //
-// 修法(两路互补, 都不依赖窗口树):
+// 修法(两路互补):
 //  (a) 权威补登: 把「有指示器 且 在运行」的 bid 直接写回 sHiddenBids —— 此后任何钩子/创建路径
 //      都会按权威藏名; 连从未访问过的页(其 label 将来被创建时)也会被创建钩子立刻藏住。
-//  (b) 主动藏: 经弱引用注册表 sBidToIconView 拿到 iv(不依赖窗口层级)→ 取其 label 直接藏,
-//      覆盖「label 已存在、但此刻没有任何系统事件去触发钩子」的情况。
+//  (b) 主动藏: 覆盖「label 已存在、但此刻没有任何系统事件去触发钩子」的情况。
+//      v2.0.66.131 修订: 实例来源由 sBidToIconView 弱表【改为活视图树 BFS 强引用 map】——
+//      旧弱表在切模式批量路径上会交出已回收的 iv, 是 .130 SpringBoard UAF 的崩点。
 static void MKRehideNamesForModeSwitch(void) {
     if (!MKHideNames()) return;   // 角标模式不抢名字位, 无需处理
+    // v2.0.66.131 (P0): 🔴 本函数是 .130 SpringBoard UAF 的崩溃路径 —— 旧实现从
+    //   sBidToIconView(strongToWeak) 取 iv, 切模式批量遍历时该 iv 可能刚被系统回收,
+    //   block 捕获瞬间的 objc_retain 踩到野指针(far=0x102c88588 未映射空洞)。
+    //   改为在 block【外】一次性从活视图树 BFS 收集 {bid: iv} 强引用 map:
+    //     · 实例此刻必在树上, NSDictionary 强持有 → block 执行途中不会死亡;
+    //     · 无 live iv 的离屏页不再取弱表, 权威补登改走 sBidToMode 缓存判据
+    //       (与 .127 的 sBidToMode 重建同款兜底, 彻底不依赖弱表可达性);
+    //     · 离屏页无可见 label 可藏, 翻到那页时 MKUpdate/didMoveToWindow 会按
+    //       sHiddenBids 权威补藏 —— .107 的语义完整保留, 不再有野指针窗口。
+    NSDictionary *liveMap = MKLiveIconViewsByBid();
     MKWithoutImplicitActions(^{   // 🔴 批量写 label 必须禁隐式动画(.100), 否则 0.25s 飘移 + 名字重叠
     MKSafe(^{
         if (!sBidToIndicator) return;
@@ -4858,12 +4934,16 @@ static void MKRehideNamesForModeSwitch(void) {
         for (NSString *bid in bids) {
             if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
             if (!MKIsAppRunning(bid)) continue;   // 只藏运行中的(文件夹合成 key __folder__%p 亦被此过滤)
-            // v2.0.66.121: 混搭模式 —— 逐 icon 判据: 仅该 bid 当前所属分区的模式为替换才重藏名
-            SBIconView *iv = sBidToIconView ? [sBidToIconView objectForKey:bid] : nil;
-            if (!iv || ![iv isKindOfClass:MKSBIconViewClass()]) continue;
-            if (!MKHideNamesForView((UIView *)iv)) continue;   // 该分区非替换模式, 名字交还系统, 不重藏
-            [sHiddenBids addObject:bid];          // (a) 权威补登
-            // (b) 主动藏已可见 label —— 经弱引用注册表, 不依赖窗口树
+            SBIconView *iv = [liveMap objectForKey:bid];   // 活树强引用, 非弱表
+            // v2.0.66.121: 逐 icon 判据 —— 仅该 bid 所属分区模式为替换才重藏名。
+            // v2.0.66.131: live iv 走实时分区; 无 live iv 走缓存 sBidToMode
+            //   (prefs 回调已在迁移前按新配置重建该缓存, 见 .127)。
+            MKLocationMode mode = iv ? MKLocationModeForIconView((UIView *)iv)
+                                     : MKLocationModeForBid(bid);
+            if (mode != MKLocationReplace) continue;   // 非替换分区, 名字交还系统
+            [sHiddenBids addObject:bid];          // (a) 权威补登(不依赖 iv)
+            // (b) 主动藏已可见 label —— 仅对树上的 live iv 操作
+            if (!iv) continue;
             UIView *lbl = MKGetCachedLabel(iv);
             if (lbl) {
                 lbl.hidden = YES;
@@ -4991,7 +5071,8 @@ static void MKPrefsChangedCallback(CFNotificationCenterRef center, void *observe
             if (sBidToSection)    for (NSString *b in [[sBidToSection keyEnumerator] allObjects])     if (![migBids containsObject:b]) [migBids addObject:b];
             for (NSString *bid in migBids) {
                 MKSection sec = MKSectionHome;
-                UIView *iv = (sBidToIconView) ? [sBidToIconView objectForKey:bid] : nil;
+                // v2.0.66.131 (P0): 统一弱表取值入口(三重存活校验), 失败照旧走缓存分区兜底
+                UIView *iv = MKSafeWeakIconViewForBid(bid);
                 if (iv) {
                     sec = MKSectionForIconView(iv);                  // live 实时分区(最准)
                 } else if (sBidToSection && sBidToSection[bid]) {
