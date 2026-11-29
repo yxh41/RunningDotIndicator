@@ -262,6 +262,26 @@ static void MKLabelDidMoveToWindowHook(id self, SEL _cmd);  // v2.0.7: 创建点
 static void MKArmFolderCloseGuard(void);  // v2.0.8: 关闭保护(缩回动画进行中即武装 guard)；SBFolderView/-didMoveToWindow 与 SBFolderController/-viewWillDisappear 共调用
 static void MKDetachBetaOnce(UIView *iconView);     // v2.0.30: beta 小黄点脱离到 iconView（仅当仍在 label 内，防每帧抖动）
 static void MKRestoreBetaOrphan(UIView *iconView);  // v2.0.30: 退出/恢复 移除我们脱离的孤儿点（系统自建原 label 点）
+
+// v2.0.66.132 (P1-lite): 藏名写入【唯一入口】—— 判据逻辑一字不动, 只把散落全工程的
+//   hidden/alpha/layer.opacity/opaque/assoc/removeAllAnimations 写入组合收敛到本函数。
+//   opts 位掩码精确复刻每处原有的写入子集: 原处没写 opaque 就不传 MKHideOptOpaque,
+//   原处没掐动画就不传 MKHideOptAnim, 原处没种关联键就不传 MKHideOptAssoc ——
+//   保证「行为零变化」, 本版纯粹是写入点的结构性收敛, 供静态断言锁死唯一入口。
+typedef NS_OPTIONS(NSUInteger, MKHideOpts) {
+    MKHideOptAlpha  = 1 << 0,   // alpha=0 + layer.opacity=0（原写作几乎总是成对出现）
+    MKHideOptOpaque = 1 << 1,   // opaque=NO
+    MKHideOptAnim   = 1 << 2,   // [layer removeAllAnimations]
+    MKHideOptAssoc  = 1 << 3,   // MKAssocLabelBid(lbl, bid)（bid 可为 nil, 内部按清键处理）
+};
+static void MKHideLabelView(UIView *lbl, NSString *bid, MKHideOpts opts) {
+    if (!lbl) return;
+    lbl.hidden = YES;
+    if (opts & MKHideOptAlpha)  { lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; }
+    if (opts & MKHideOptOpaque) { lbl.opaque = NO; }
+    if (opts & MKHideOptAnim)   { [lbl.layer removeAllAnimations]; }
+    if (opts & MKHideOptAssoc)  { MKAssocLabelBid(lbl, bid); }
+}
 static UIView *MKContainerForIconView(UIView *iv) {
     if (!iv) return nil;
     UIView *anc = iv.superview;
@@ -1289,7 +1309,7 @@ static void MKBetaHideAll(UIView *iv) {
         UIView *v = [st lastObject]; [st removeLastObject];
         if (MKBetaHideClass(v)) {
             if (!v.hidden && v.alpha > 0.0f) {
-                v.hidden = YES; v.alpha = 0.0f; v.layer.opacity = 0.0f; v.opaque = NO;
+                MKHideLabelView(v, nil, MKHideOptAlpha | MKHideOptOpaque);
             }
         }
         [st addObjectsFromArray:v.subviews];
@@ -2705,11 +2725,7 @@ static BOOL MKDockStrayHide(SBIconView *iv, BOOL *outStray) {
             //   清键仍必须做(否则 owner 校验永远失败, dock 串名无人纠正)。
             //   替换模式 MKHideNames() 恒真 → 短路走原路径, 行为一字不变。
             if (MKHideNamesForView(foreign) || !MKViewInFolderThumb(foreign)) {
-                foreign.hidden = YES;
-                foreign.alpha  = 0.0f;
-                foreign.layer.opacity = 0.0f;
-                foreign.opaque = NO;
-                [foreign.layer removeAllAnimations];
+                MKHideLabelView(foreign, nil, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAnim);
                 acted = YES;
                 if (outStray) *outStray = YES;
             }
@@ -2742,11 +2758,7 @@ static BOOL MKDockStrayHide(SBIconView *iv, BOOL *outStray) {
     }
     // v2.0.66.89 (S3b): 同上 —— 角标模式豁免 dock 内文件夹缩略图(快照通道)。
     if (hit && (!lbl.hidden || lbl.alpha > 0.0f) && (MKHideNamesForView(lbl) || !MKViewInFolderThumb(lbl))) {
-        lbl.hidden = YES;
-        lbl.alpha = 0.0f;
-        lbl.layer.opacity = 0.0f;
-        lbl.opaque = NO;
-        [lbl.layer removeAllAnimations];
+        MKHideLabelView(lbl, nil, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAnim);
     }
     return dockCtx;
 }
@@ -3035,10 +3047,7 @@ static void MKLabelDidMoveToWindowHook(id self, SEL _cmd) {
             // 同款说明); 这里是第 4 个同类擦点, 不一并短路的话前三处的修复会被它抵消。
             // v2.0.66.89 (S3): 同样收敛到 MKBadgeMayEraseName(见 MKSetAlphaHook 同款说明)。
             if (MKBadgeMayEraseName(lbl0)) {
-                lbl0.hidden = YES;
-                lbl0.alpha = 0.0f;
-                lbl0.layer.opacity = 0.0f;
-                [lbl0.layer removeAllAnimations];
+                MKHideLabelView(lbl0, nil, MKHideOptAlpha | MKHideOptAnim);
             }
             return;
         }
@@ -3049,22 +3058,14 @@ static void MKLabelDidMoveToWindowHook(id self, SEL _cmd) {
             
             NSString *bid = MKLabelToBid(lbl); // v2.0.7: 含几何兜底，瞬态也能解出
             if (bid && sHiddenBids && [sHiddenBids containsObject:bid] && MKHideNames()) {
-                lbl.hidden = YES;
-                lbl.alpha = 0.0f;
-                lbl.layer.opacity = 0.0f;
-                lbl.opaque = NO;
-                MKAssocLabelBid(lbl, bid);
-                [lbl.layer removeAllAnimations]; // v2.0.17: 同上，新建 label 进 window 即刻掐动画
+                MKHideLabelView(lbl, bid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAnim | MKHideOptAssoc); // v2.0.17: 新建 label 进 window 即刻掐动画(.132 收敛入 helper)
             }
             // v2.0.66.25: foreign 容器(dock/负一屏/widget)内出现的图标名 label —— 这些位置本不显示名称。
             // 在「进 window 创建点」即强制藏名, 先于系统任何显示路径, 灭亚秒级闪现; 此前仅 MKStrayNameProbe 的 if(ctx)
             // 于 setHidden/setAlpha/1s 轮询时藏, 漏掉「直接 addSubview 进已可见父视图」(不调 setHidden/setAlpha)的显形路径。
             NSString *fctx = MKForeignContainerCtx(lbl);
             if (fctx && MKHideNames()) {
-                lbl.hidden = YES;
-                lbl.alpha = 0.0f;
-                lbl.layer.opacity = 0.0f;
-                [lbl.layer removeAllAnimations];
+                MKHideLabelView(lbl, nil, MKHideOptAlpha | MKHideOptAnim);
             }
         }
     } @catch (NSException *e) {}
@@ -3129,9 +3130,7 @@ static void MKLabelDidMoveToSuperviewHook(id self, SEL _cmd) {
             objc_setAssociatedObject(lbl, &kMKLabelIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             MKAssocLabelBid(lbl, nil);
             if (MKHideNamesForView(lbl) || MKBadgeMayEraseName(lbl)) {
-                lbl.hidden = YES;
-                lbl.alpha = 0.0f;
-                lbl.layer.opacity = 0.0f;
+                MKHideLabelView(lbl, nil, MKHideOptAlpha);
             }
         }
         // v2.0.66.25: foreign 容器(dock/负一屏/widget)内图标名 label 在 superview 变更点也强制藏名,
@@ -3144,11 +3143,7 @@ static void MKLabelDidMoveToSuperviewHook(id self, SEL _cmd) {
         //   → MKLabelInHomeGrid 返 NO → MKForeignContainerCtx 返 "DOCK" → 缩略图照样被擦 → 闪。
         //   替换模式经 MKHideNames() 短路走原判据, 行为一字不变。
         if (MKHideNamesForView(lbl) ? (MKForeignContainerCtx(lbl) != nil) : MKBadgeMayEraseName(lbl)) {
-            lbl.hidden = YES;
-            lbl.alpha = 0.0f;
-            lbl.layer.opacity = 0.0f;
-            [lbl.layer removeAllAnimations];
-            
+            MKHideLabelView(lbl, nil, MKHideOptAlpha | MKHideOptAnim);
         }
     } @catch (NSException *e) {}
 }
@@ -3279,8 +3274,7 @@ static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
             UIView *lbl = MKGetCachedLabel((SBIconView *)self);
             if (lbl) {
                 [lbl.layer removeAllAnimations];
-                lbl.hidden = YES;
-                MKAssocLabelBid(lbl, bid);
+                MKHideLabelView(lbl, bid, MKHideOptAssoc);
             }
         } else {
             // v2.0.66.31: dock 上下文钉 alpha=0 —— 覆盖「随机名(非运行中 app)经 setIconLabelAlpha: 补回可见」的复用回弹(创建点钩子漏掉的瞬态)。
@@ -3290,8 +3284,7 @@ static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
                 UIView *dlbl = MKGetCachedLabel((SBIconView *)self);
                 if (dlbl) {
                     [dlbl.layer removeAllAnimations];
-                    dlbl.hidden = YES;
-                    if (bid.length) MKAssocLabelBid(dlbl, bid);
+                    MKHideLabelView(dlbl, bid.length ? bid : nil, MKHideOptAssoc);
                 }
             }
         }
@@ -3316,9 +3309,7 @@ static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
                     UIView *sl = MKGetCachedLabel((SBIconView *)self);
                     if (sl) {
                         [sl.layer removeAllAnimations];
-                        sl.hidden = YES;
-                        sl.alpha = 0.0f;
-                        sl.layer.opacity = 0.0f;
+                        MKHideLabelView(sl, nil, MKHideOptAlpha);
                     }
                 }
             }
@@ -3665,7 +3656,7 @@ static void MKUpdate(SBIconView *self) {
                         //  没有任何东西需要恢复) → 整段删除, 只保留 MKAssocLabelBid 清键
                         //  (纯关联对象, 不触发任何渲染)。替换模式行为保持 —— 仅把 opaque=YES
                         //  一并纠正为 NO(修客观错误, 方向是「少干预」, 不会导致名字不显示)。
-                        if (MKHideNamesForView((UIView*)self)) { lbl.hidden = YES; lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; lbl.opaque = NO; MKAssocLabelBid(lbl, fBid); }
+                        if (MKHideNamesForView((UIView*)self)) { MKHideLabelView(lbl, fBid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc); }
                         else MKAssocLabelBid(lbl, nil);
                     }
                 }
@@ -3714,7 +3705,7 @@ static void MKUpdate(SBIconView *self) {
             if (label) {
                 // v2.0.66.90 (B2): 角标模式不写回可见性 —— 这是【文件夹有运行 App】的主路径,
                 // 也就是关合文件夹后必然走到的那一支, 闪名的直接来源。详见上方 B2 完整说明。
-                if (MKHideNamesForView((UIView*)self)) { label.hidden = YES; label.alpha = 0.0f; label.layer.opacity = 0.0f; label.opaque = NO; MKAssocLabelBid(label, fBid); }
+                if (MKHideNamesForView((UIView*)self)) { MKHideLabelView(label, fBid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc); }
                 else MKAssocLabelBid(label, nil);
             }
             UIView *container = MKContainerForIconView((UIView *)self);
@@ -3956,11 +3947,7 @@ static void MKUpdate(SBIconView *self) {
         if (isPending) {
             
             if (label && MKHideNamesForView((UIView*)self)) {
-                label.hidden = YES;
-                label.alpha = 0.0f;
-                label.layer.opacity = 0.0f;
-                label.opaque = NO;
-                MKAssocLabelBid(label, bundleID);
+                MKHideLabelView(label, bundleID, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);
             } else if (label) {
                 // v2.0.66.87 (B2): 角标模式 —— 名字本就该可见, 交还系统。
                 // 只在确实被我们藏住时恢复一次(稳态零写入), 不再无条件写回。
@@ -3975,11 +3962,7 @@ static void MKUpdate(SBIconView *self) {
             MKDetachBetaOnce((UIView *)self); // v2.0.30: beta App 先把小黄点脱离 label，避免被藏名牵连
             if (label) {
                 if (MKHideNamesForView((UIView*)self)) {
-                    label.hidden = YES;
-                    label.alpha = 0.0f;
-                    label.layer.opacity = 0.0f;
-                    label.opaque = NO;
-                    MKAssocLabelBid(label, bundleID);
+                    MKHideLabelView(label, bundleID, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);
                 } else {
                     // v2.0.66.87 (B2): 角标模式 —— 交还系统, 仅条件恢复(见 MKRestoreLabelIfOurs)
                     MKRestoreLabelIfOurs(label);
@@ -4946,11 +4929,7 @@ static void MKRehideNamesForModeSwitch(void) {
             if (!iv) continue;
             UIView *lbl = MKGetCachedLabel(iv);
             if (lbl) {
-                lbl.hidden = YES;
-                lbl.alpha = 0.0f;
-                lbl.layer.opacity = 0.0f;
-                lbl.opaque = NO;                 // .90: 全工程清 opaque(防闪)
-                MKAssocLabelBid(lbl, bid);       // 种回直接关联键, 使源级钩子稳定命中
+                MKHideLabelView(lbl, bid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);   // .90 清 opaque / .131 种回关联键, 均收敛入 helper
             }
         }
     });
@@ -5222,10 +5201,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
             // 此刻在否都强制保留隐藏。与 v1.6.96 "sHiddenBids 权威"不变量一致；
             // 关闭后主屏图标 MKUpdate 会接管重显指示器，名字继续由藏名规则压制。
             if (bid2 && MKHideNamesForView((UIView*)self) && (MKFindIndicator(bid2) || (MKIsAppRunning(bid2) && !MKIsForeground(bid2))) && MKHideNames()) {
-                label.hidden = YES;
-                label.alpha = 0.0f;
-                label.layer.opacity = 0.0f;
-                label.opaque = NO;
+                MKHideLabelView(label, nil, MKHideOptAlpha | MKHideOptOpaque);
             } else if (!MKHideNames()) {
                 // v2.0.66.87 (B2): 角标模式 —— 交还系统, 仅条件恢复(见 MKRestoreLabelIfOurs)。
                 // 注意本 else 是两模式共用: 替换模式下走下面的无条件恢复分支【一字不改】——
@@ -5296,11 +5272,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
             // v2.0.66.89 (S3): 改走 MKBadgeMayEraseName —— 该谓词内部把 MKViewInFolderThumb
             //    用作【豁免守卫(return NO)】而非触发器, 与上面这条警告方向相反, 不冲突。
             if (MKBadgeMayEraseName(tl)) {
-                tl.hidden = YES;
-                tl.alpha = 0.0f;
-                tl.layer.opacity = 0.0f;
-                tl.opaque = NO;
-                [tl.layer removeAllAnimations];
+                MKHideLabelView(tl, nil, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAnim);
                 return;   // 非法位置的图标不参与主屏/文件夹指示器决策
             }
         }
@@ -5344,11 +5316,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
             if (mustHide && MKHideNames()) {
                 UIView *label = MKGetCachedLabel((SBIconView *)self);
                 if (label && label.superview) {
-                    label.hidden = YES;
-                    label.alpha = 0.0f;
-                    label.layer.opacity = 0.0f;
-                    label.opaque = NO;
-                    MKAssocLabelBid(label, fBid); // 种回关联键，使源级 setHidden: hook 稳定命中
+                    MKHideLabelView(label, fBid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc); // 种回关联键由 helper 承担
                 }
             }
         }
@@ -5390,11 +5358,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
         // 取不到、MKLabelToBid 也解不出，仅靠缓存 label 会漏藏→名称闪现。每帧 layout
         // 兜底，与 0.016s guard 形成双保险（仅对确有指示器的图标执行，开销可忽略）。
         if (label && label.superview) {
-            label.hidden = YES;
-            label.alpha = 0.0f;
-            label.layer.opacity = 0.0f;
-            label.opaque = NO;
-            if (bid.length) MKAssocLabelBid(label, bid);
+            MKHideLabelView(label, bid.length ? bid : nil, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);
         }
         // v2.0.49: keepBetaDot 提到循环外（每帧省一次 sharedConfig 取单例）；MKBetaClass 已改零分配版。
         BOOL mkKeepBeta = [MKConfig sharedConfig].keepBetaDot;
@@ -5421,8 +5385,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
                         MKEnsureBetaVertAlign((UIView *)self, mkS);
                     }
                 } else if (!mkS.hidden && mkS.alpha > 0.0f) {
-                    mkS.hidden = YES; mkS.alpha = 0.0f; mkS.layer.opacity = 0.0f; mkS.opaque = NO;
-                    if (bid.length) MKAssocLabelBid(mkS, bid);
+                    MKHideLabelView(mkS, bid.length ? bid : nil, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);
                 }
             } else if (MKBetaHideClass(mkS)) {
                 // v2.0.66.3: 非 Label 子视图的 beta 点(如 SBIconBetaAccessoryView)。
@@ -5445,7 +5408,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
                     }
                 } else if (!mkS.hidden && mkS.alpha > 0.0f) {
                     // v2.0.66.3: 关「保留小黄点」→ 直接藏掉 non-Label 类 beta 点(幂等, 无布局回环)。
-                    mkS.hidden = YES; mkS.alpha = 0.0f; mkS.layer.opacity = 0.0f; mkS.opaque = NO;
+                    MKHideLabelView(mkS, nil, MKHideOptAlpha | MKHideOptOpaque);
                     
                 }
             }
@@ -5466,10 +5429,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
         if (indicator && MKHideNamesForView((UIView*)self)) {
             UIView *label = MKGetCachedLabel(self);
             if (label && label.superview) {
-                label.hidden = YES;
-                label.alpha = 0.0f;
-                label.layer.opacity = 0.0f;
-                label.opaque = NO;
+                MKHideLabelView(label, nil, MKHideOptAlpha | MKHideOptOpaque);
             }
         }
         return;
@@ -5503,10 +5463,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
             if ((MKIsPending(bid) || MKIsFadingLabel(bid)) && MKHideNamesForView((UIView*)self)) {
                 UIView *label = MKGetCachedLabel(self);
                 if (label && label.superview) {
-                    label.hidden = YES;
-                    label.alpha = 0.0f;
-                    label.layer.opacity = 0.0f;
-                    label.opaque = NO;
+                    MKHideLabelView(label, nil, MKHideOptAlpha | MKHideOptOpaque);
                 }
                 // v2.0.66.112: pending/fading 期间自愈 —— 若指示器仍未建出(典型: 视图被回收 /
                 // MKRefreshIconForBundleID 按 bid 找不到 sBidToIconView 失效视图 → 300ms/800ms
@@ -5550,10 +5507,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
 
     label = MKGetCachedLabel(self);   // v1.6.97: 复用 2683 已声明函数级 label，避免同作用域重定义（-Werror 编译失败）
     if (label && label.superview && MKHideNamesForView((UIView*)self)) {
-        label.hidden = YES;
-        label.alpha = 0.0f;
-        label.layer.opacity = 0.0f;
-        label.opaque = NO;
+        MKHideLabelView(label, nil, MKHideOptAlpha | MKHideOptOpaque);
     }
     // v1.6.72: 重父到当前容器 overlay（修复"预运行 App 打开其文件夹后指示器不搬到文件夹 overlay"）。
     // 原先稳态路径只 MKRepositionIndicator（在当前容器坐标系内重定位），从不重父，
@@ -5688,7 +5642,7 @@ static void MKArmFolderCloseGuard(void) {
                     // 靠 MKSetHiddenHook/MKSetAlphaHook 的每层 setHidden:/setAlpha: 兜底藏名(2.0.3/4)。
                     // v2.0.41: FLASH-PROBE —— 重新藏名【之前】先记此刻 label 是否可见(带精确毫秒),专抓 sub-16ms 单帧复显。节流 24 条。
                     
-                                    if (lbl) { lbl.hidden = YES; lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; lbl.opaque = NO; MKAssocLabelBid(lbl, b); }
+                                    if (lbl) { MKHideLabelView(lbl, b, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc); }
                                 }
                             }
                             [stack addObjectsFromArray:cur.subviews];
@@ -5774,8 +5728,7 @@ static void MKArmFolderCloseGuard(void) {
                     NSString *b = MKGetCachedBid(iv);
                     UIView *lbl = MKGetCachedLabel(iv);
                     if (lbl && b.length && sHiddenBids && [sHiddenBids containsObject:b] && MKHideNames()) {
-                        lbl.hidden = YES; lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; lbl.opaque = NO;
-                        MKAssocLabelBid(lbl, b);  // 种回直接关联键，使源头级 hook 稳定命中
+                        MKHideLabelView(lbl, b, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);  // 种回直接关联键由 helper 承担
                     }
                 }
                 [fstack addObjectsFromArray:v.subviews];
@@ -5792,8 +5745,7 @@ static void MKArmFolderCloseGuard(void) {
                         NSString *b = MKGetCachedBid(iv);
                         UIView *lbl = MKGetCachedLabel(iv);
                         if (lbl && b.length && sHiddenBids && [sHiddenBids containsObject:b] && MKHideNames()) {
-                            lbl.hidden = YES; lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; lbl.opaque = NO;
-                            MKAssocLabelBid(lbl, b);
+                            MKHideLabelView(lbl, b, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);
                         }
                     }
                     [stack addObjectsFromArray:v.subviews];
