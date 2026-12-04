@@ -212,6 +212,24 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
         [path stroke];
         return;
     }
+    // v2.0.66.133: 侧边竖条 —— 直填矩形(与下划线同构), 不加 MKBadgeFrameExtra 扩边
+    //   (frame 已是精确竖条矩形)。粗细 <3 画直角、>=3 画 pill 圆角。
+    //   ⚠️ 必须在 fall-through(Replace 整框填充)之前 return, 否则画成巨型实心块。
+    if (self.mkLocationMode == MKLocationSide) {
+        CGContextRef sc = UIGraphicsGetCurrentContext();
+        if (!sc) return;
+        CGRect sr = CGRectInset(rect, 0.5f, 0.5f);
+        if (sr.size.width < 1.0f || sr.size.height < 1.0f) return;
+        UIBezierPath *sp;
+        if (cfg.sideThickness < 3.0f) {
+            sp = [UIBezierPath bezierPathWithRect:sr];
+        } else {
+            sp = [UIBezierPath bezierPathWithRoundedRect:sr cornerRadius:sr.size.width / 2.0f];
+        }
+        [color setFill];
+        [sp fill];
+        return;
+    }
 
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
