@@ -121,33 +121,35 @@ static NSString * const kPrefsDomain = @"com.mk.runningdotindicatorprefs";
 }
 
 // v2.0.66.80: 位置模式(主模式选择器), 默认替换名称
-// v2.0.66.122: 钳制 [0,3] —— 0=替换 1=角标 2=下划线 3=混搭(第4项)。越界/缺省一律回落 MKLocationReplace。
+// v2.0.66.133: 钳制 [0,4] —— 0=替换 1=角标 2=下划线 3=混搭 4=侧边竖条。越界/缺省回落 MKLocationReplace。
 - (MKLocationMode)locationMode {
     id v = _prefs[@"locationMode"];
     if (!v) return MKLocationReplace;
     NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 3) ? (MKLocationMode)m : MKLocationReplace;
+    return (m >= 0 && m <= 4) ? (MKLocationMode)m : MKLocationReplace;
 }
 // v2.0.66.122: 混搭模式三分区独立子键 —— 仅当主模式(locationMode)为 MKLocationMixed 时生效;
 //   非混搭时三分区共用主模式, 子键不参与计算(故移除旧键「locationMode 作主屏别名」的回落,
-//   避免主模式==3 被误读为某分区模式)。各子键钳制 [0,2]。
+//   避免主模式==3 被误读为某分区模式)。
+// v2.0.66.133: 子键白名单 {0,1,2,4} —— 允许侧边竖条(4), 但【绝不能含 3=混搭】
+//   (分区模式只能是单模式, 混搭只能作主模式; 否则分区再嵌套混搭会无限递归取模式)。
 - (MKLocationMode)locationModeHome {
     id v = _prefs[@"locationModeHome"];
     if (!v) return MKLocationReplace;
     NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return (m == 0 || m == 1 || m == 2 || m == 4) ? (MKLocationMode)m : MKLocationReplace;
 }
 - (MKLocationMode)locationModeDock {
     id v = _prefs[@"locationModeDock"];
     if (!v) return MKLocationReplace;
     NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return (m == 0 || m == 1 || m == 2 || m == 4) ? (MKLocationMode)m : MKLocationReplace;
 }
 - (MKLocationMode)locationModeFolder {
     id v = _prefs[@"locationModeFolder"];
     if (!v) return MKLocationReplace;
     NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return (m == 0 || m == 1 || m == 2 || m == 4) ? (MKLocationMode)m : MKLocationReplace;
 }
 // v2.0.66.80: 角标角落，默认左上
 - (MKBadgeCorner)badgeCorner {
@@ -196,6 +198,29 @@ static NSString * const kPrefsDomain = @"com.mk.runningdotindicatorprefs";
     id v = _prefs[@"underlineGap"];
     CGFloat g = v ? [v floatValue] : 1.0f;
     return (g < 0.0f) ? 0.0f : (g > 4.0f ? 4.0f : g);
+}
+
+// v2.0.66.133: 侧边竖条四参数 —— 与 underline* 完全独立, 钳制形态照抄(百分数换算勿漏 /100)。
+- (CGFloat)sideLengthRatio {
+    id v = _prefs[@"sideLengthRatio"];
+    CGFloat p = v ? [v floatValue] : 45.0f;
+    if (p < 30.0f) p = 30.0f; else if (p > 90.0f) p = 90.0f;
+    return p / 100.0f;
+}
+- (CGFloat)sideThickness {
+    id v = _prefs[@"sideThickness"];
+    CGFloat t = v ? [v floatValue] : 3.0f;
+    return (t < 1.0f) ? 1.0f : (t > 4.0f ? 4.0f : t);
+}
+- (CGFloat)sideGap {
+    id v = _prefs[@"sideGap"];
+    CGFloat g = v ? [v floatValue] : 1.0f;
+    return (g < 0.0f) ? 0.0f : (g > 4.0f ? 4.0f : g);
+}
+- (BOOL)sidePosition {
+    id v = _prefs[@"sidePosition"];
+    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    return NO;   // 默认右侧
 }
 
 + (UIColor *)colorFromHex:(NSString *)hex {

@@ -28,7 +28,11 @@ typedef NS_ENUM(NSInteger, MKLocationMode) {
     // v2.0.66.122: 混搭模式 —— 作为「位置模式」的第 4 项。选中后主屏 / Dock / 文件夹
     //   各自走独立子键(locationModeHome / Dock / Folder), 三者可任意混搭;
     //   未选中时(0/1/2)仍是单模式, 三分区共用主模式, 与旧版行为完全一致、零回归。
-    MKLocationMixed     = 3
+    MKLocationMixed     = 3,
+    // v2.0.66.133: 侧边竖条 —— 画在图标侧沿中部的一条竖线, 名称保持可见(不藏名)。
+    //   与下划线同源(MKBadgeBaseView 几何基准 + 直填矩形), 同样【不写任何 label 属性】
+    //   ⇒ 继承角标/下划线「零三顽疾」的结构性优势。左右由全局开关 sidePosition 决定。
+    MKLocationSide      = 4
 };
 
 typedef NS_ENUM(NSInteger, MKBadgeCorner) {
@@ -56,7 +60,7 @@ typedef NS_ENUM(NSInteger, MKBadgeCorner) {
 @property (nonatomic, readonly) BOOL       folderIndicators;   // 桌面文件夹是否显示指示器, 默认 YES
 @property (nonatomic, readonly) BOOL       keepBetaDot;     // 是否保留运行中 TestFlight/beta App 的小黄点, 默认 YES
 
-// 位置模式：替换名称 / 角标模式 / 底沿下划线 / 混搭模式(第 4 项)
+// 位置模式：替换名称 / 角标模式 / 底沿下划线 / 混搭模式 / 侧边竖条
 // v2.0.66.122: locationMode 为【单一主模式选择器】(默认 MKLocationReplace)。
 //   仅当其为 MKLocationMixed(=3) 时, 主屏 / Dock / 文件夹 才各自走独立子键
 //   (locationModeHome / Dock / Folder); 否则三分区共用主模式(= 旧版单模式行为, 零回归)。
@@ -77,6 +81,12 @@ typedef NS_ENUM(NSInteger, MKBadgeCorner) {
 @property (nonatomic, readonly) CGFloat underlineWidthRatio;  // 横线宽 = 图标宽 × 此值，钳制 0.30~0.90，默认 0.55（plist 存百分数 30~90，此处已换算）
 @property (nonatomic, readonly) CGFloat underlineThickness;   // 线粗(pt)，钳制 1~4，默认 2.0；<3 画直角、>=3 画 pill 圆角
 @property (nonatomic, readonly) CGFloat underlineGap;         // 距图标底沿的间隙(pt)，钳制 0~4，默认 1.0
+
+// v2.0.66.133: 侧边竖条专属几何 —— 与下划线参数【完全独立】, 互不联动(混搭下拖一侧不影响另一侧)。
+@property (nonatomic, readonly) CGFloat sideLengthRatio;  // 竖条长 = 图标高 × 此值, 钳制 0.30~0.90, 默认 0.45（plist 存百分数 30~90）
+@property (nonatomic, readonly) CGFloat sideThickness;    // 线粗(pt), 钳制 1~4, 默认 3.0；<3 直角、>=3 pill
+@property (nonatomic, readonly) CGFloat sideGap;          // 距图标侧沿的间隙(pt), 钳制 0~4, 默认 1.0
+@property (nonatomic, readonly) BOOL      sidePosition;   // 左右位置, 默认 NO=右侧 / YES=左侧（全局开关, 所有分区统一）
 
 // 把 #RRGGBB / #RGB 解析为 UIColor
 + (UIColor *)colorFromHex:(NSString *)hex;
