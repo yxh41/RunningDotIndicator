@@ -38,7 +38,8 @@ static NSArray *MKAllPrefKeys(void) {
                          @"locationMode", @"locationModeHome", @"locationModeDock", @"locationModeFolder",
                          @"badgeCorner", @"badgeThickness",
                          @"badgeArcLength", @"badgeInset",
-                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap" ];
+                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap",
+                         @"sidePosition", @"sideLengthRatio", @"sideThickness", @"sideGap" ];
     return keys;
 }
 
@@ -341,6 +342,27 @@ static UIColor *MKColorFromHex(NSString *hex) {
         self.previewIndicator.layer.cornerRadius = (th < 3.0f) ? 0.0f : th / 2.0f;
         return;
     }
+    // v2.0.66.133: 侧边竖条 —— 与 drawRect 同构: 长 = 图标高 × ratio, 粗 = thickness,
+    //   左右由 sidePosition。名称保留(不藏)。预览图标固定 52pt, 与桌面 60pt 不同,
+    //   但下划线预览的 gap 也未乘 scale(逐字同款), 此处保持一致。
+    if (locMode == 4) {
+        self.previewIndicator.hidden = NO;
+        self.previewName.hidden      = NO;
+        self.previewBadge.hidden     = YES;
+        CGFloat ratio = [[self readValueForKey:@"sideLengthRatio" default:@45 expectedClass:[NSNumber class]] floatValue];
+        if (ratio < 30.0f) ratio = 30.0f; else if (ratio > 90.0f) ratio = 90.0f;
+        CGFloat th = [[self readValueForKey:@"sideThickness" default:@3 expectedClass:[NSNumber class]] floatValue];
+        if (th < 1.0f) th = 1.0f; else if (th > 4.0f) th = 4.0f;
+        CGFloat gap = [[self readValueForKey:@"sideGap" default:@1 expectedClass:[NSNumber class]] floatValue];
+        if (gap < 0.0f) gap = 0.0f; else if (gap > 4.0f) gap = 4.0f;
+        BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+        CGRect ic = self.previewIcon.frame;
+        CGFloat sl = ic.size.height * ratio / 100.0f;
+        CGFloat sx = left ? (CGRectGetMinX(ic) - gap - th) : (CGRectGetMaxX(ic) + gap);
+        self.previewIndicator.frame = CGRectMake(sx, CGRectGetMidY(ic) - sl/2.0f, th, sl);
+        self.previewIndicator.layer.cornerRadius = (th < 3.0f) ? 0.0f : th / 2.0f;
+        return;
+    }
     self.previewIndicator.hidden = NO;
     self.previewName.hidden      = YES;
     self.previewBadge.hidden     = YES;
@@ -517,6 +539,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
             self.previewCaption.text = (mode == 1)
                 ? [NSString stringWithFormat:@"%@角 · 主色调近似", cn]
                 : [NSString stringWithFormat:@"%@角 · 名称保留", cn];
+        } else if (locMode == 4) {
+            BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+            self.previewTitle.text   = @"实时预览 · 侧边竖条";
+            self.previewCaption.text = [NSString stringWithFormat:@"%@侧 · 名称保留", left ? @"左" : @"右"];
         } else if (mode == 1) {
             self.previewTitle.text   = @"实时预览 · 主色调";
             self.previewCaption.text = @"主色调模式下为近似预览";
@@ -640,7 +666,9 @@ static BOOL MKKeyDisabledForMode(NSString *key, NSInteger mode) {
                                                         @"folderIndicators",
                                                         @"underlineWidthRatio",
                                                         @"underlineThickness",
-                                                        @"underlineGap" ]];
+                                                        @"underlineGap",
+                                                        @"sidePosition", @"sideLengthRatio",
+                                                        @"sideThickness", @"sideGap" ]];
         return [badgeOff containsObject:key];
     }
     // v2.0.66.114: 底沿下划线模式 —— 专属参数是 underline*; 角标 + 替换模式专属参数都用不到。
@@ -654,15 +682,33 @@ static BOOL MKKeyDisabledForMode(NSString *key, NSInteger mode) {
                                                                 @"badgeInset", @"badgeArcLength",
                                                                 @"shape", @"dotSize", @"barWidth",
                                                                 @"barHeight", @"keepBetaDot",
-                                                                @"folderIndicators" ]];
+                                                                @"folderIndicators",
+                                                                @"sidePosition", @"sideLengthRatio",
+                                                                @"sideThickness", @"sideGap" ]];
         return [underlineOff containsObject:key];
     }
+    // v2.0.66.133: 侧边竖条(4) —— 专属参数是 side*; 与下划线/角标/替换的专属参数全用不到。
+    //   同样不藏名 → 与角标/下划线共用「shape/dotSize/.../folderIndicators 置灰」名单。
+    if (mode == 4) {
+        static NSSet *sideOff = nil;
+        if (!sideOff) sideOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
+                                                       @"badgeInset", @"badgeArcLength",
+                                                       @"underlineWidthRatio", @"underlineThickness",
+                                                       @"underlineGap",
+                                                       @"shape", @"dotSize", @"barWidth",
+                                                       @"barHeight", @"keepBetaDot",
+                                                       @"folderIndicators" ]];
+        return [sideOff containsObject:key];
+    }
+    // 默认 = 替换名称(0): 角标 + 下划线 + 侧边专属参数全置灰。
     static NSSet *replaceOff = nil;
     if (!replaceOff) replaceOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
                                                          @"badgeInset", @"badgeArcLength",
                                                          @"underlineWidthRatio",
                                                          @"underlineThickness",
-                                                         @"underlineGap" ]];
+                                                         @"underlineGap",
+                                                         @"sidePosition", @"sideLengthRatio",
+                                                         @"sideThickness", @"sideGap" ]];
     return [replaceOff containsObject:key];
 }
 

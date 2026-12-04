@@ -743,6 +743,25 @@ static CGRect MKIndicatorFrameInOverlay(SBIconView *iv, UIView *overlay, MKConfi
         CGFloat uy = CGRectGetMaxY(ur) + cfg.underlineGap;
         return CGRectMake(CGRectGetMidX(ur) - uw/2.0f, uy, uw, uh);
     }
+    // v2.0.66.133: 侧边竖条 —— 与下划线同源(MKBadgeBaseView 几何), 取【侧沿】而非底沿。
+    //   长 = 图标高 × sideLengthRatio; 粗 = sideThickness; 距侧沿 = sideGap;
+    //   左右由全局 sidePosition(NO=右 / YES=左)。直填矩形, 同样不加 MKBadgeFrameExtra 扩边。
+    if (mode == MKLocationSide) {
+        UIView *sbase = MKBadgeBaseView((UIView *)iv);
+        CGRect sr;
+        if (sbase) {
+            sr = [overlay convertRect:sbase.bounds fromView:sbase];
+        } else {
+            CGFloat side = MIN(iv.bounds.size.width, iv.bounds.size.height);
+            sr = [overlay convertRect:CGRectMake(0, 0, side, side) fromView:(UIView *)iv];
+        }
+        if (CGRectIsEmpty(sr)) return CGRectZero;
+        CGFloat sl = sr.size.height * cfg.sideLengthRatio;   // 竖条长按图标【高】缩放
+        CGFloat st = cfg.sideThickness;                       // 粗(竖条宽)
+        CGFloat sx = cfg.sidePosition ? (CGRectGetMinX(sr) - cfg.sideGap - st)  // 左
+                                      : (CGRectGetMaxX(sr) + cfg.sideGap);       // 右
+        return CGRectMake(sx, CGRectGetMidY(sr) - sl/2.0f, st, sl);
+    }
     UIView *label = MKGetCachedLabel(iv);
     CGRect r;
     if (label && label.superview) {
@@ -835,6 +854,20 @@ static CGRect MKIndicatorFrameFromCache(NSString *bid, UIView *overlay, MKConfig
         CGFloat uh = cfg.underlineThickness;
         CGFloat uy = CGRectGetMaxY(ur) + cfg.underlineGap;
         return CGRectMake(CGRectGetMidX(ur) - uw/2.0f, uy, uw, uh);
+    }
+    // v2.0.66.134: 🔴 侧边竖条(离屏页) —— .133 漏了本分支, Side 模式 fall-through 到下方
+    //   Replace 分支, 用 name label 矩形(sBidToReplaceR)算 frame ⇒ 竖条画到名字区而非图标侧沿
+    //   (用户实机「混搭切竖条位置错误」), 且离屏页只能等翻到那页 live 纠正 ⇒ 切换不及时。
+    //   修法: 与 live 的 MKIndicatorFrameInOverlay(L749)逐字同构, 复用同一份 sBidToBadgeR 缓存。
+    if (mode == MKLocationSide) {
+        NSValue *sv = sBidToBadgeR ? sBidToBadgeR[bid] : nil;
+        if (!sv) return CGRectZero;
+        CGRect sr = sv.CGRectValue;
+        CGFloat sl = sr.size.height * cfg.sideLengthRatio;
+        CGFloat st = cfg.sideThickness;
+        CGFloat sx = cfg.sidePosition ? (CGRectGetMinX(sr) - cfg.sideGap - st)
+                                      : (CGRectGetMaxX(sr) + cfg.sideGap);
+        return CGRectMake(sx, CGRectGetMidY(sr) - sl/2.0f, st, sl);
     }
     NSValue *v = sBidToReplaceR ? sBidToReplaceR[bid] : nil;
     if (!v) return CGRectZero;
