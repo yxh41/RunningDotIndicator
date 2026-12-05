@@ -1,91 +1,15 @@
 //
-//  Tweak.x — RunningDotIndicator v1.6.68
-//  v1.6.67: 修复滑动重叠 + 文件夹内 App 名称消失（基于 rd_log(25) 真机日志定位）——
-//           · 抽出 inFolder 检测为 MKIsIconInFolder()，layoutSubviews 也共享：
-//             旧逻辑只有 MKUpdate 识别文件夹，layoutSubviews 没有保护，会把文件夹内
-//             运行中 App 的 label 隐藏，造成"文件夹内看不到 App 名称"。
-//           · MKIndicatorFrameInOverlay 改用传入的图标视图 iv，不再读取 sBidToIconView：
-//             多页桌面中同一 bid 在不同页面有独立图标，注册表里存的是"最后一次
-//             MKUpdate 的图标"，layoutSubviews 重定位时若拿错实例，会把指示器
-//             漂到非当前页，与当前页名字形成"重叠/错位"。
-//           · layoutSubviews 滚动期间不再直接 return，而是同步隐藏 label（不重定位），
-//             解决滚动中系统恢复 label 导致的"指示器与名称重叠"。
-//           · FOLDER CLOSE 刷新改为同步+异步双保险，进一步消除关闭动画中名称闪现。
-//  v1.6.68: 修复「文件夹内 App 名称闪一下」（基于 rd_log(26) 真机日志定位）——
-//           · 根因：MKIsIconInFolder 同时要求 sFolderOpen 且容器被识别成文件夹容器，
-//             但文件夹打开动画的某一帧图标临时挂在裸 UIView 下、层级未组装，容器检测
-//             误判成主屏/Dock（SBIconListView*/SBDock* 回退）→ inFolder 返回 NO →
-//             走进"有指示器"分支隐藏 label，下一帧层级组装完才恢复 → 名称闪一下。
-//           · 修复：在 layoutSubviews 与 MKUpdate 最顶部加 sFolderOpen 守卫——
-//             只要文件夹开着，任何图标一律"显示 label、直接 return"，根本不碰 label/指示器。
-//             文件夹浮层覆盖主屏，主屏图标即便 label 暂显也不可见；关闭时 FOLDER CLOSE
-//             刷新会复位，从根上消除那一帧误判。
-//  v1.6.66: 修复文件夹场景三处回归（基于 rd_log(24) 真机日志定位）——
-//           · 重叠/文件夹内误建指示器：inFolder 检测从「祖先链爬 SBFolderView」
-//             改为「sFolderOpen 时按容器类型判定」(主屏 SBIconScrollView / Dock SBDock* 之外即文件夹)。
-//             旧逻辑在 iOS16 下因 SBFloatyFolderScrollView 祖先未必含 SBFolderView、
-//             且打开动画早期图标临时挂 UIView 而漏判，导致文件夹内 App 被错误建桌面指示器。
-//           · 文件夹内 App 名称消失：inFolder 分支不再 MKRemoveIndicatorForBid
-//             （同一 bid 在主屏与文件夹是两个图标实例、共享 sBidToIndicator 唯一对象，
-//              误删会丢失主屏指示器），改为只恢复名字。
-//           · 关闭文件夹名称闪现：FOLDER CLOSE 时下一 runloop 立即刷新主屏 SBIconScrollView，
-//             避免运行 App 名称在文件夹缩回后才被藏回而闪一下。
-//  v1.6.64: 结构性修复「指示器乱飞 / 滚出屏幕消失」——指示器从被回收的 SBIconView 子视图
-//           解耦到稳定的 overlay 层（挂在图标滚动容器上，按 bundleID 索引）。
-//           · 图标滚出屏幕/被回收 → 指示器不再随 view 消失或漂到别的 App（彻底解决乱飞）。
-//           · 容器滚动时 overlay 与图标同移，指示器自动跟随，无需逐帧重定位。
-//           · 坐标用 convertRect:toView:overlay（transform/滚动偏移安全），一并修复「位置歪」。
-//           · 新增 sBidToIndicator / sContainerToOverlay / kMKIndicatorContainerKey 及配套 helpers。
-//  v1.6.28: 重加宽松 iOS 版本守卫（只挡 iOS 15 及更低，16.0+ 均挂钩）；
-//           修复「部分 App 指示器偶尔消失、桌面滑动才回来」——layoutSubviews 加孤儿自愈
-//           （指示器存在但 superview==nil 时立即 MKUpdate 重建，不等滚动触发）。
-//  v1.6.27: 移除 v1.6.24 加的 iOS 16.3-16.5.1 版本守卫（不再限制系统版本）
-//  v1.6.26: 性能优化（基于 16.4.1/roothide 真实运行日志分析）
-//    ✅ 文件夹/滚动刷新合并：删除冗余的 SBFolderController/SBIconListPageView hook，
-//       单次文件夹打开只排一次 300ms 合并刷新（0.4s 时间窗去重），消除同秒多次 FOLDER REFRESH
-//    ✅ 指示器复用：SBIconView 离屏时不再销毁指示器/清缓存，消除滚动导致的反复销毁重建（旧 CREATE≈2×RUNNING）
-//    ✅ 调试日志门控：新增 MKConfig.debugLog（/var/mobile/Documents/rd_debug 文件开关，默认 NO），
-//       用 if(sDebugLog) 包裹 RUNNING/NO LABEL/Indicator CREATE/FADE-IN/FOLDER OPEN·REFRESH·CLOSE/IconView.APPEAR/PAGE SCROLL/进程状态等噪声日志，错误与 EXIT 日志保留
-//    ✅ 取色 miss 自愈：取色失败时下一 runloop 重试一次（sIconColorMissLogged 保证每 bid 只触发一次）
-//  v1.6.1: 修复文件夹/Dock指示器不显示 + 设置页添加图标主色调
-//    ✅ 修复文件夹内App指示器不显示 — sFadingLabelBIDs 卡住（渐隐动画没启动→MKRemoveFadingLabel从没调用）
-//    ✅ 修复Dock App指示器不显示 — 同根因（Dock无label→渐隐跳过→isFading永远=YES）
-//    ✅ MKFadeOutLabelForBundleID: 渐隐没启动时250ms后自动清除fading状态
-//    ✅ 300ms/800ms回调也清除fading+pending状态（双重保险）
-//  v1.6.0: 文件夹内App指示器 + 上滑回桌面指示器可靠性
-//    ✅ 修复文件夹内App完全无指示器 — Hook SBFolderView/SBFolderController 打开事件
-//    ✅ 文件夹图标过滤改为精确匹配 SBFolderIcon（避免误杀文件夹内App）
-//    ✅ 上滑回桌面指示器延迟 — 增加 800ms 备用刷新（动画期间主线程堆积）
-//    ✅ didMoveToWindow 添加诊断日志（追踪 App 图标出现时机）
-//    ✅ MKRefreshSubviews 辅助函数（遍历容器内所有 SBIconView）
-//  v1.5.9: 修复横条渐显被打断 + NO LABEL 位置优化
-//    ✅ layoutSubviews 不再调用 applyConfig（之前会打断 200ms 渐显动画）
-//    ✅ MKUpdate 已有指示器时也不调用 applyConfig（防止打断渐显）
-//    ✅ NO LABEL 估算 fallback 位置：图标下方居中（替代图标底部边缘）
-//    ✅ 添加指示器创建/渐显日志，方便追踪
-//    ✅ SBIconView 回收复用检测：存储 icon 指针，icon 变化时清缓存
-//    ✅ 过滤文件夹图标：SBFolderIcon 直接跳过
-//  v1.5.3: 性能优化 + 转场闪烁修复
-//    ✅ 状态去重：同一 (running, foreground) 不变时跳过刷新（消除重复 hook 触发）
-//    ✅ 定向刷新：只更新状态变化的 App 图标（不再全量遍历视图层级）
-//    ✅ 动画感知延迟：返回桌面延迟 400ms 显示指示器（等动画结束，不再闪烁）
-//    ✅ layoutSubviews 优化：跳过非运行 App，有指示器时只重定位不重查找
-//    ✅ bundleID + 标签缓存（associated objects）：避免重复调用 applicationBundleID / MKFindLabelView
-//    ✅ 移除状态变化时的 MKClearAllIndicators（消除 name→indicator 闪烁）
-//  v1.5.1: Dock / 文件夹图标指示器放到图标底部边缘（不遮挡图标内容）
-//    ✅ 无名字标签时：指示器在父视图中位于图标底部下方（Lynx2 风格）
-//    ✅ 标签查找加评分机制，避免误把 badge 等当名字标签
-//  v1.5.0: 修复指示器定位 — 标签搜索加 superview 兄弟节点策略
-//    ✅ MKFindLabelView 四重策略：accessor → superview兄弟 → 直接子视图 → 递归
-//    ✅ 指示器定位：标签找到→在标签位置(替换名字)，标签未找到→图标底部(Dock)
-//    ✅ objc associated objects 跨层级追踪指示器（不再依赖 viewWithTag）
-//    ✅ didMoveToWindow 清理：视图移除时同步清理指示器+恢复标签
-//  v1.4.8: Lynx2 风格重构 — 两种形状（圆点/横条），固定替换 App 名字位置
-//    ✅ 核心检测已验证成功（_setInternalProcessState hook）
-//    ✅ 简化 UI：只有圆点(Dot)和横条(Bar/Pill)两种形状
-//    ✅ 位置固定：替换 App 名字标签区域（运行中→指示器，退出→恢复名字）
-//    ✅ 移除 6 种复杂形状、3 种位置选项
-//  紧急开关：/var/mobile/Documents/rd_disabled 存在则整机不生效。
+//  Tweak.x — RunningDotIndicator 2.0.66.150
+//
+//  ── 仍生效的机制锚点（改动前先读这三条）──
+//  1) 指示器解耦到 overlay 层（v1.6.64 起）：按 bundleID 索引，挂在图标滚动容器上，
+//     不再用 self 子视图关联 → 图标滚出屏幕/被回收不丢点、不漂页。
+//  2) 紧急开关：/var/mobile/Documents/rd_disabled 存在则整机不生效（toggle 见 MKShouldLoad）。
+//  3) 系统下限 iOS 16.0（control: firmware (>= 16.0)）。
+//  ── 其余历史均已作废，查演进请看 git log / 各 PR 描述，不要在此堆积 ──
+//  v1.4.8~v1.6.68 共 60 余版（Lynx2 双形状、debugLog 文件开关、sDebugLog/sProbeLog 诊断门控、
+//  MKClearAllIndicators 清屏、kMKIndicatorContainerKey 关联键等）相关符号在当前源码中
+//  已全部不存在，仅保留墓碑说明。真正的现役机制请读各函数上方注释与 File 顶部铁律段。
 //
 
 #import <UIKit/UIKit.h>
@@ -2531,17 +2455,10 @@ static NSString *MKRunningBidForLabel(UIView *label) {
     return nil;
 }
 
-// ====================================================================
-// v2.0.66.12: 几何串名探针(STRAY-NAME) —— 由 v2.0.66.10 纯祖先链判定升级为「几何优先 + 容器兜底」, 覆盖 Dock 与负一屏 Today/Widget; 详见 MKStrayNameProbe
-// --------------------------------------------------------------------
-// 真因(rd_log 211/194 佐证): 回收复用窗口 L680-694 清掉 kMKLabelIconKey/kMKLabelBidKey,
-// 旧 DOCK-NAME-MISMATCH 依赖 owner 指针 → 直接 bail 静默; 且开 debug 也抓不到(rd_log 194
-// 实锤: REVEAL-ATTEMPT 在打而 DOCK/STRAY/MISMATCH/OVERLAP 全无)。新探针完全不依赖关联键:
-// label 显形时先确认处于 Dock 上下文(祖先链含 SBDock*, 严格排除主屏 SBIconScrollView),
-// 再借 MKIconViewForLabel 几何反解其下方 Dock 槽位 SBIconView 取 bid; 该槽 app 不在
-// sHiddenBids(即未运行→Dock 中本不应显示任何名称)却仍有可见名称 label → 即串名 bug, 落日志。
-// 节流: 同槽 ≥30s 至多 1 条, 防刷屏; 纯只读 + 记日志, 零行为变化。
-// ====================================================================
+// ─── v2.0.66.12 的几何串名探针(MKStrayNameProbe) 已随 .71 诊断清除一并删除 ───
+// 仍成立的约束: 回收复用窗口会清掉 kMKLabelIconKey/kMKLabelBidKey → 任何「靠 owner 指针
+// 关联」的判定在复用后必失准。label 归属一律走 MKIconViewForLabel 几何反解 /
+// MKForeignContainerCtx 容器判定，不要重新引入关联键依赖。
 
 // v2.0.66.12: 判定 label 父链是否落在「已知非标准图标槽」容器；命中返回 ctx 串(否则 nil)。
 // 覆盖 Dock 与负一屏 Today/Widget 宿主；主屏标准图标槽(SBIconListView 等)不在其列，本就显示名称不可误报。
@@ -2692,18 +2609,9 @@ static BOOL MKLabelPhysicallyInDock(UIView *label) {
 // 本函数把「祖先链」与「物理位置」两个维度合一, 供 layoutSubviews(每帧即时拦截) 与 MKRefreshAllIcons 的 BFS(事件兜底, 零额外遍历) 共用。
 // 返回值 = 是否真 dock 图标(调用方应 return, 不走主屏逻辑); *outStray=YES 表示主屏图标 label 异常漂到 dock 且已被钉藏。
 // 开销: 正常帧 = 一次 strstr(零分配) + 一次关联对象读; label 不可见即早退(运行中 App 全走这条); 仅「可见 label」才做一次 convertRect。
-// v2.0.66.47 【装眼睛】dock 案发分支专用埋点 —— 刻意【不挂 sDebugLog 门控】。
-// 理由: dock 串名随机复现(用户实测「注销后几小时才冒出来一次」), 单次验证周期以小时~天计,
-// 用户不可能为了守株待兔长期挂着诊断开关 —— 挂开关 = 继续抓不到, 这正是前 8 版
-// 「每版只能靠下次还出不出现来判断成败, 于是每版都敢自称根治」的根源。
-// 成本可控: 本分支仅在「iconView 的 label 属主校验失败」这一异常态才进入(正常帧零触发),
-// 且硬限流 20 条/开机周期, 日志体积与功耗均可忽略。RDLog 自身无门控(直接写文件), 故必达。
-// v2.0.66.47 【配额必须按上下文分开, 否则埋点等于没装】
-// rd_log(3) 实测: 文件夹场景孤儿 label(bid=?) 极其密集(FOLDER-FLOATY 684 条/64 秒),
-// 若与 dock 共用一个计数器, 开一次文件夹就能把配额吃光 —— 等 dock 串名真正发生时早已限流,
-// 结果与「没装埋点」完全等价。故: dock 上下文(真正要抓的稀有事件)独占 20 条且无门控必达;
-// 非 dock 上下文仅作参考, 收进 sDebugLog 且只给 5 条, 绝不挤占 dock 配额。
-// ─── MKDockForeignProbe (dock 串名专用埋点) 已移除 (.71)：RDLog 改为 no-op 后无诊断输出 ───
+// ─── MKDockForeignProbe (v2.0.66.47「装眼睛」dock 串名专用埋点) 已随 .71 诊断清除删除 ───
+// 保留结论: dock 串名随机复现(注销后数小时才一次), 验证周期以小时~天计 → 该分支若再装埋点,
+// 必须「无门控必达 + 按上下文独立配额」(文件夹场景孤儿 label 会瞬间吃光共享配额)。
 
 static BOOL MKDockStrayHide(SBIconView *iv, BOOL *outStray) {
     if (outStray) *outStray = NO;
@@ -5568,13 +5476,10 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
 // v2.0.8: 关闭保护提前到「关闭起始」武装 —— 原逻辑仅在 SBFolderView -didMoveToWindow(nil)
 // （缩回动画【结束】、文件夹移出窗口后）才武装 sFolderClosing+guard；而「缩回【进行中】」内层
 // App 新建/重父 label 的复显无人拦截（sFolderClosing 仍 NO、guard 未跑）→ 肉眼见「缩回末尾闪一下」(第③点)。
-// v2.0.10: 快照截图【前】探针——定位「截图带名飞回」漏点。
-// 关合缩回动画里 SpringBoard 常用 UIView snapshotViewAfterScreenUpdates:/resizableSnapshotViewFromRect:afterScreenUpdates:
-// 给图标拍「此刻长啥样」的快照；若拍照那刻名字仍可见，则快照图里【带着名字】，
-// 飞回主屏时显示的是这张 bitmap 而非活 label —— 完全绕过 setHidden/MKLabelDidMoveToWindowHook/让步门控所有拦截。
-// 在截图【之前】扫 snapView 子树里「该藏却可见」的 label，有即打 SNAP-PRE-NAME（受 sProbeLog 门控）。
-// 纯诊断、不改行为；release/debug 都不藏名，只报。若命中，v2.0.10+ 真修法：截图前先藏、截图后复原。
-// ─── MKSafeSnapshotProbe (截图前 SNAP-PRE-NAME 探针) 已移除 (.71) ───
+// ─── MKSafeSnapshotProbe (v2.0.10 截图前 SNAP-PRE-NAME 探针) 已随 .71 诊断清除删除 ───
+// 保留结论: 关合缩回时 SpringBoard 用 snapshotView* 拍「此刻长啥样」的 bitmap, 若拍照那刻名字
+// 仍可见, 飞回的就是「带名的图」—— 绕过 setHidden/alpha/关联键所有拦截。故藏名必须在
+// 「进 window 创建点」先行, 不能依赖事后 setter 事后补救。
 
 // v2.0.66.78 (A3): MKHideFolderThumbLabels 已删除 —— 唯一调用点(关窗守卫主循环的 isFolderIcon 分支)
 // 判据把【视图类名】拿去比【模型类名】"SBFolderIcon"(视图侧真名 SBFolderIconView) → 条件恒假,
@@ -5585,11 +5490,9 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
 // 现抽成独立函数，由 SBFolderController -viewWillDisappear:（关闭起始，sFolderOpen 仍 YES）与
 // didMoveToWindow(nil)（结束兜底）共调用，使 0.016s 基础强制藏（每帧对缓存 label 藏名）在缩回动画进行中即运行；不再全树 BFS（回归 2.0.5 方式）。
 // v2.0.41: 关窗内 iOS 经任一 hook 试图复显运行 App label 时记一笔(无论 bid 能否解析),定位「末拍闪一下」走哪条 setter。
-// v2.0.42: 缩略图探针 —— 关文件夹缩回时, 文件夹缩略图(SBFolderIcon)里的迷你 app 图标是【独立 view】(非 SBIconView),
-// 主屏藏名 hook 与现有 walker 都没覆盖 -> 里面 app 名称/我们的指示器几率性「闪一下」。
-// 此函数 dump 其子树每个后代: class / 可见性(hidden/alpha/layer.opacity) / 是否带我们的指示器(tag==kDotTag 或类名含 Indicator),
-// 用以定位泄漏点(是活 SBIconView 还是合成图、名/指示器哪个在闪)。有界(最多 48 行)防刷屏。
-// ─── MKProbeFolderThumb (缩略图 THUMB-CHILD 探针) 已移除 (.71) ───
+// ─── MKProbeFolderThumb (v2.0.42 缩略图 THUMB-CHILD 探针) 已随 .71 诊断清除删除 ───
+// 保留结论: 文件夹缩略图(SBFolderIcon)里的迷你 app 图标是【独立 view】(非 SBIconView),
+// 主屏藏名 hook 与 walker 都不覆盖 → 缩略图内的名称/指示器必须单独按子树处理。
 
 // v2.0.43: 关文件夹过渡窗(sFolderClosing)内创建/重定位「文件夹缩略图运行点」时若直接 alpha=1 显,
 // 会随缩略图缩回「啪」地瞬现(用户报的 ① 缩略图点闪)。改为淡入(alpha 0->1, 0.28s easeOut),

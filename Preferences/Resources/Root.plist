@@ -10,7 +10,7 @@
 			<key>footerText</key>
 			<string>为运行中的 App 图标添加指示器。支持系统：iOS 16.x（roothide / rootless）；iOS 15 及更低不挂钩。</string>
 			<key>label</key>
-			<string>RunningDotIndicator 2.0.66.149</string>
+			<string>RunningDotIndicator 2.0.66.150</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>

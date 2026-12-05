@@ -1,6 +1,6 @@
 //
 //  MKRootListController.m
-//  设置页主控制器 —— 在原生 PSListController 外层做 2026 Liquid-Glass 视觉包装
+//  设置页主控制器 —— 在原生 PSListController 外层做澎湃 OS 风格实心卡片包装（v2.0.66.144 起）
 //  所有 Root.plist 控件(开关/形状/滑块/颜色/不透明度)保持原样，仅做视觉美化
 //
 
@@ -53,7 +53,7 @@ static NSInteger MKEffectiveMode(void);
 static NSMutableArray *MKFilterSpecifiersForMode(NSArray *specs);
 static void MKMigrateLegacyModes(void);
 
-// ── 2026 玻璃风格常量 ──
+// ── 澎湃 OS 风格常量（v2.0.66.144 起；原 2026 玻璃风格已废弃）──
 static const CGFloat kHeroHeight = 150.0f;
 static const CGFloat kHeroPad    = 24.0f;
 static UIColor *MKHyperCardColor(void);
@@ -70,7 +70,7 @@ static const CGFloat kIconTopY   = 34.0f;
 static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高度
 
 @interface MKRootListController ()
-@property (nonatomic, strong) UIView   *heroView;        // 顶部玻璃头图
+@property (nonatomic, strong) UIView   *heroView;        // 顶部头图卡片
 @property (nonatomic, strong) UIView   *previewIcon;     // 头图里的模拟 App 图标
 @property (nonatomic, strong) UIView   *previewGlyph;    // 图标内白色 glyph
 @property (nonatomic, strong) UIView   *previewIndicator;// 实时预览指示点/横条
@@ -230,7 +230,7 @@ static UIColor *MKColorFromHex(NSString *hex) {
                            alpha:1.0f];
 }
 
-#pragma mark - 玻璃头图(实时预览)
+#pragma mark - 头图卡片(实时预览)
 
 // 构建一次头图视图；纯视觉，失败时静默跳过
 - (void)ensureHero {
@@ -252,7 +252,7 @@ static UIColor *MKColorFromHex(NSString *hex) {
         glass.tag = 8620;   // v2.0.66.146: layoutHero 按真实表宽/卡片位置显式摆放
         [hero addSubview:glass];
 
-        // 内容层(透明，浮在玻璃上)
+        // 内容层(透明，浮在卡片上)
         UIView *content = [[UIView alloc] initWithFrame:hero.bounds];
         content.autoresizingMask = glass.autoresizingMask;
         content.tag = 8621;   // v2.0.66.149: 内容层跟随卡片摆放(见 layoutHero)
@@ -618,7 +618,7 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
             t.backgroundColor = MKHyperPageColor();
             t.backgroundView = nil;
             self.view.backgroundColor = MKHyperPageColor();
-            // 隐藏系统分隔线，改用悬浮玻璃卡片
+            // 隐藏系统分隔线，改用悬浮卡片
             t.separatorStyle = UITableViewCellSeparatorStyleNone;
             t.separatorColor  = [UIColor clearColor];
         }
@@ -1001,7 +1001,7 @@ static NSString *MKSliderDisplayValue(PSSpecifier *spec, id current) {
     } @catch (NSException *e) {}
 }
 
-#pragma mark - 玻璃卡片（同 section 多行共用一张卡片）
+#pragma mark - 卡片（同 section 多行共用一张卡片）
 
 // v2.0.66.118: 按【cell 实际高度】摆放四件套(标题/数值/滑块) —— 绝不写死 y=44。
 // 🔴 .116 把滑块写死在 y=44: 一旦行高没真的抬到 78(PSListController 无视 rowHeight),
@@ -1130,8 +1130,8 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         BOOL isFirst = (indexPath.row == 0);
         BOOL isLast  = (indexPath.row == rows - 1);
 
-        // 玻璃卡片：半透明 + 柔和阴影
-        // v2.0.66.144: 澎湃 OS 风格实心卡片(无阴影, 大连续圆角)。
+        // 分组卡片（v2.0.66.144 起：澎湃 OS 风格实心卡片，无阴影，大连续圆角；
+        // 原「半透明玻璃 + 柔和阴影」已废弃）
         UIView *bg = [[UIView alloc] init];
         UIView *card = bg;
         card.backgroundColor = [MKHyperCardColor() colorWithAlphaComponent:kCardAlpha];
@@ -1157,12 +1157,13 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         }
         if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
 
-        // v2.0.66.125: 移除卡片内部分隔黑线 —— 原 `.117` 给非末行加的 sep(tag 8612) 在半透明
-        //   玻璃卡 + 模糊暗背景上被看成一条黑线, 且只画在非末行(分组标题下 + 同组倒数第二行),
-        //   导致「部分设置项底部有黑线」。现整段删除: 卡片改为无缝玻璃, 仅靠圆角拼出分组整体性。
+        // v2.0.66.125: 移除卡片内部分隔黑线 —— 原 .117 给非末行加的 sep(tag 8612) 在半透明
+        //   卡片 + 模糊暗背景上被看成一条黑线, 且只画在非末行(分组标题下 + 同组倒数第二行),
+        //   导致「部分设置项底部有黑线」。该段已整段删除: 卡片改为无缝拼合, 仅靠圆角拼出分组整体性
+        //   (v2.0.66.144 起卡片为实心白卡, 分隔线一并不再绘制)。
         cell.backgroundView = bg;
 
-        // label 背景透明，文字才浮在玻璃上
+        // label 背景透明，文字才浮在卡片上
         cell.textLabel.backgroundColor       = [UIColor clearColor];
         cell.detailTextLabel.backgroundColor = [UIColor clearColor];
 
