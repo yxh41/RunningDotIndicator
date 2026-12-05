@@ -1057,10 +1057,12 @@ static BOOL MKLayoutBigSliderCell(id owner, UITableViewCell *cell, PSSpecifier *
     cell.textLabel.text   = nil;
     cell.textLabel.numberOfLines = 1;
 
-    // 自建标题：左上。字重/颜色对齐其他设置行(systemFont regular + labelColor), 字号 14(比 15 再小一档)
+    // 自建标题：左上，与原生行标题同口径（v2.0.66.151: 17pt Regular）。
+    //   .144 这里写的是 16pt Medium 并注释「与普通行标题一致」—— 实则 Medium ≠ Regular、
+    //   16 ≠ 17，10 个滑块行比别的行明显偏粗偏小。换实心白卡后对比更强，肉眼一眼看出不统一。
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.tag = 8613;
-    title.font = [UIFont systemFontOfSize:16.0f weight:UIFontWeightMedium];   // v2.0.66.144: 与普通行标题一致
+    title.font = [UIFont systemFontOfSize:17.0f weight:UIFontWeightRegular];
     title.textColor = [UIColor labelColor];
     title.backgroundColor = [UIColor clearColor];
     title.numberOfLines = 1;
@@ -1174,6 +1176,16 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         if ([cell respondsToSelector:@selector(specifier)]) {
             id s = [(NSObject *)cell specifier];
             if ([s isKindOfClass:[PSSpecifier class]]) spec = (PSSpecifier *)s;
+        }
+        // 🔴 v2.0.66.151: 行标题字体统一。原生行不设字体 -> 完全依赖各 cell 类的默认值
+        //   (PSTableCell 为 17pt Regular)，而滑块行是自建 UILabel -> 两套混用必然不统一。
+        //   此处对「有 specifier 且非分组头」的行显式钉成同一口径；PSGroupCell 的 textLabel
+        //   是组标题(更小/更淡)，绝不能一并改；spec 取不到时不动，保持系统默认。
+        if (spec) {
+            NSString *mkRowCellCls = [spec propertyForKey:@"cell"] ?: @"";
+            if (![mkRowCellCls isEqualToString:@"PSGroupCell"]) {
+                cell.textLabel.font = [UIFont systemFontOfSize:17.0f weight:UIFontWeightRegular];
+            }
         }
         NSString *rowKey = spec ? [spec propertyForKey:@"key"] : nil;
         // v2.0.66.116: 滑块行改造成大号两行卡片(标题/数值/通栏滑块三层)。
