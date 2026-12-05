@@ -98,8 +98,9 @@ static NSString * const kPrefsDomain = @"com.mk.runningdotindicatorprefs";
 - (UIColor *)color {
     NSString *custom = _prefs[@"customColor"];
     if ([custom isKindOfClass:[NSString class]] && [custom length]) {
-        UIColor *c = [[self class] colorFromHex:custom];
-        return c;
+        // v2.0.66.148: 自定义色无效 → 退回预设色(旧实现直接变绿)
+        UIColor *c = [[self class] strictColorFromHex:custom];
+        if (c) return c;
     }
     NSString *hex = _prefs[@"color"];
     if (![hex length]) hex = @"#34C759";
@@ -113,41 +114,37 @@ static NSString * const kPrefsDomain = @"com.mk.runningdotindicatorprefs";
     return YES;
 }
 
-// v2.0.30: 「保留小黄点」开关，默认开（保留运行中 TF/beta App 的小黄点）
-- (BOOL)keepBetaDot {
-    id v = _prefs[@"keepBetaDot"];
-    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
-    return YES;
-}
+// v2.0.66.140: 「保留小黄点」(keepBetaDot) 已移除 —— β点跟名字走, 无需开关。
 
 // v2.0.66.80: 位置模式(主模式选择器), 默认替换名称
-// v2.0.66.122: 钳制 [0,3] —— 0=替换 1=角标 2=下划线 3=混搭(第4项)。越界/缺省一律回落 MKLocationReplace。
-- (MKLocationMode)locationMode {
-    id v = _prefs[@"locationMode"];
+// v2.0.66.133: 钳制 [0,4] —— 0=替换 1=角标 3=混搭 4=侧边竖条。越界/缺省回落 MKLocationReplace。
+// v2.0.66.137: 2(原底沿下划线, 已移除) → 迁移为角标(MKLocationBadge): 同为「名称保留」类,
+//   避免老用户升级后名字突然被藏(若回落到替换名称会是明显的行为突变)。
+static MKLocationMode MKSanitizeMode(id v, BOOL allowMixed) {
     if (!v) return MKLocationReplace;
     NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 3) ? (MKLocationMode)m : MKLocationReplace;
+    if (m == 2) return MKLocationBadge;
+    if (m == 0 || m == 1 || m == 4) return (MKLocationMode)m;
+    if (m == 3 && allowMixed) return MKLocationMixed;
+    return MKLocationReplace;
+}
+- (MKLocationMode)locationMode {
+    return MKSanitizeMode(_prefs[@"locationMode"], YES);
 }
 // v2.0.66.122: 混搭模式三分区独立子键 —— 仅当主模式(locationMode)为 MKLocationMixed 时生效;
 //   非混搭时三分区共用主模式, 子键不参与计算(故移除旧键「locationMode 作主屏别名」的回落,
-//   避免主模式==3 被误读为某分区模式)。各子键钳制 [0,2]。
+//   避免主模式==3 被误读为某分区模式)。
+// v2.0.66.133: 子键白名单 {0,1,4} —— 允许侧边竖条(4), 但【绝不能含 3=混搭】
+//   (分区模式只能是单模式, 混搭只能作主模式; 否则分区再嵌套混搭会无限递归取模式)。
+//   v2.0.66.137: 旧值 2(下划线)同样迁移为角标。
 - (MKLocationMode)locationModeHome {
-    id v = _prefs[@"locationModeHome"];
-    if (!v) return MKLocationReplace;
-    NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return MKSanitizeMode(_prefs[@"locationModeHome"], NO);
 }
 - (MKLocationMode)locationModeDock {
-    id v = _prefs[@"locationModeDock"];
-    if (!v) return MKLocationReplace;
-    NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return MKSanitizeMode(_prefs[@"locationModeDock"], NO);
 }
 - (MKLocationMode)locationModeFolder {
-    id v = _prefs[@"locationModeFolder"];
-    if (!v) return MKLocationReplace;
-    NSInteger m = [v integerValue];
-    return (m >= 0 && m <= 2) ? (MKLocationMode)m : MKLocationReplace;
+    return MKSanitizeMode(_prefs[@"locationModeFolder"], NO);
 }
 // v2.0.66.80: 角标角落，默认左上
 - (MKBadgeCorner)badgeCorner {
@@ -178,59 +175,56 @@ static NSString * const kPrefsDomain = @"com.mk.runningdotindicatorprefs";
     return p / 100.0f;
 }
 
-// v2.0.66.114: 底沿下划线几何三参数。钳制形态照抄 badgeThickness/badgeInset(L136-146) 同款。
-// ⚠️ underlineWidthRatio 的 plist 存【百分数 30~90】(滑块直观, 与 badgeArcLength 同款约定),
-//    此处换算为 0.30~0.90 小数。漏掉这次 /100 会让 55 被钳成 0.30(永远最窄)。
-- (CGFloat)underlineWidthRatio {
-    id v = _prefs[@"underlineWidthRatio"];
-    CGFloat p = v ? [v floatValue] : 55.0f;
+// v2.0.66.133: 侧边竖条四参数 —— 钳制形态照抄角标(百分数换算勿漏 /100)。
+- (CGFloat)sideLengthRatio {
+    id v = _prefs[@"sideLengthRatio"];
+    CGFloat p = v ? [v floatValue] : 45.0f;
     if (p < 30.0f) p = 30.0f; else if (p > 90.0f) p = 90.0f;
     return p / 100.0f;
 }
-- (CGFloat)underlineThickness {
-    id v = _prefs[@"underlineThickness"];
-    CGFloat t = v ? [v floatValue] : 2.0f;
+- (CGFloat)sideThickness {
+    id v = _prefs[@"sideThickness"];
+    CGFloat t = v ? [v floatValue] : 3.0f;
     return (t < 1.0f) ? 1.0f : (t > 4.0f ? 4.0f : t);
 }
-- (CGFloat)underlineGap {
-    id v = _prefs[@"underlineGap"];
+- (CGFloat)sideGap {
+    id v = _prefs[@"sideGap"];
     CGFloat g = v ? [v floatValue] : 1.0f;
     return (g < 0.0f) ? 0.0f : (g > 4.0f ? 4.0f : g);
 }
+- (BOOL)sidePosition {
+    id v = _prefs[@"sidePosition"];
+    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    return NO;   // 默认右侧
+}
+
+// v2.0.66.148: 严格解析。只接受 3 / 6 / 8 位纯十六进制(可带 # 或 0x 前缀、首尾空白; 8 位按 RRGGBBAA 取前 6 位),
+//   其余一律返回 nil —— 旧实现对 "12zz34" 只扫前缀当有效、对 8 位整串溢出成错色。
++ (UIColor *)strictColorFromHex:(NSString *)hex {
+    if (![hex isKindOfClass:[NSString class]]) return nil;
+    NSString *c = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([c hasPrefix:@"#"]) c = [c substringFromIndex:1];
+    else if (c.length >= 2 && [[c substringToIndex:2] caseInsensitiveCompare:@"0x"] == NSOrderedSame) c = [c substringFromIndex:2];
+    NSCharacterSet *nonHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+    if (!c.length || [c rangeOfCharacterFromSet:nonHex].location != NSNotFound) return nil;
+    if (c.length == 3) {
+        NSMutableString *e = [NSMutableString string];
+        for (NSUInteger k = 0; k < 3; k++) { unichar ch = [c characterAtIndex:k]; [e appendFormat:@"%C%C", ch, ch]; }
+        c = e;
+    } else if (c.length == 8) {
+        c = [c substringToIndex:6];
+    } else if (c.length != 6) {
+        return nil;
+    }
+    unsigned int value = 0;
+    [[NSScanner scannerWithString:c] scanHexInt:&value];
+    return [UIColor colorWithRed:((value >> 16) & 0xFF) / 255.0f
+                           green:((value >> 8) & 0xFF) / 255.0f
+                            blue:(value & 0xFF) / 255.0f alpha:1.0f];
+}
 
 + (UIColor *)colorFromHex:(NSString *)hex {
-    if (![hex isKindOfClass:[NSString class]] || ![hex length]) {
-        return [UIColor systemGreenColor];
-    }
-    NSMutableString *s = [NSMutableString stringWithString:hex];
-    [s replaceOccurrencesOfString:@"#" withString:@""
-                           options:0 range:NSMakeRange(0, s.length)];
-    [s replaceOccurrencesOfString:@"0x" withString:@""
-                           options:0 range:NSMakeRange(0, s.length)];
-    NSString *clean = [s uppercaseString];
-
-    if (clean.length == 3) {
-        NSMutableString *expanded = [NSMutableString string];
-        for (NSUInteger i = 0; i < clean.length; i++) {
-            unichar c = [clean characterAtIndex:i];
-            [expanded appendFormat:@"%C%C", c, c];
-        }
-        clean = expanded;
-    }
-    if (clean.length < 6) {
-        return [UIColor systemGreenColor];
-    }
-
-    unsigned int value = 0;
-    NSScanner *scanner = [NSScanner scannerWithString:clean];
-    if (![scanner scanHexInt:&value]) {
-        return [UIColor systemGreenColor];
-    }
-
-    CGFloat r = ((value >> 16) & 0xFF) / 255.0f;
-    CGFloat g = ((value >> 8)  & 0xFF) / 255.0f;
-    CGFloat b = ( value        & 0xFF) / 255.0f;
-    return [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
+    return [self strictColorFromHex:hex] ?: [UIColor systemGreenColor];
 }
 
 @end
