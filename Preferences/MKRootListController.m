@@ -58,8 +58,18 @@ static const CGFloat kHeroHeight = 150.0f;
 static const CGFloat kHeroPad    = 24.0f;
 static UIColor *MKHyperCardColor(void);
 static UIImage *MKRowIcon(NSString *key, NSString *label);
+static void MKApplyBigSliderFrames(UITableViewCell *cell, UISlider *slider, UILabel *val, UILabel *title);   // v2.0.66.153: viewDidLayoutSubviews 重排用
 static const CGFloat kCardRadius = 13.0f;   // v2.0.66.145: 22 对单行卡片太圆(近胶囊), 用户实机认可 ~13 的效果
 static const CGFloat kCardAlpha  = 1.0f;  // v2.0.66.144: 澎湃 OS 风格为实心白卡(不再半透明玻璃)
+
+// 🔴 v2.0.66.152: 行内容左缘的【实测基准】。
+//   原生行的 imageView / textLabel 坐标由 PSTableCell 自己算(图标 ~15, 文字 ~53~54),
+//   而滑块行是自建视图、坐标写死(16 / 58), 两条路径差 3~5pt -> 用户看到「设置项没对齐」。
+//   下面两个静态量在展示原生行时由系统真实坐标回填, 滑块行照抄, 换机型/iOS 版本都不必再猜。
+static CGFloat sRefRowIconX = 0.0f;   // 原生行 imageView 左缘
+static CGFloat sRefRowTextX = 0.0f;   // 原生行 textLabel 左缘
+static CGFloat MKRefIconX(void) { return (sRefRowIconX > 1.0f) ? sRefRowIconX : 16.0f; }
+static CGFloat MKRefTextX(void) { return (sRefRowTextX > 1.0f) ? sRefRowTextX : 0.0f; }
 
 // 头图模拟图标尺寸（更精致，与真实桌面图标比例一致）
 static const CGFloat kIconSize   = 52.0f;
@@ -662,6 +672,36 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     @try { if (self.heroView) [self layoutHero]; } @catch (NSException *e) {}
+    @try { [self mk_realignSliderRows]; } @catch (NSException *e) {}
+}
+
+// v2.0.66.153: 表格真实布局完成后, 从可见原生行重新量基准, 再把可见滑块行按基准重排。
+//   解决两件事: ① willDisplay 时量到的是未布局坐标; ② 滑块行在基准测到之前就已上屏(首屏上方的滑块),
+//   之后不会再被重排 → 永远停在兜底坐标。这里每次 layout 都收敛一次(只遍历可见行, 开销可忽略)。
+- (void)mk_realignSliderRows {
+    UITableView *tv = [self mk_table];
+    if (![tv isKindOfClass:[UITableView class]]) return;
+    NSArray *cells = tv.visibleCells;
+    for (UITableViewCell *c in cells) {
+        BOOL isSlider = NO;
+        for (UIView *sub in c.contentView.subviews) { if (sub.tag == 8614) { isSlider = YES; break; } }
+        if (isSlider || !c.imageView.image || c.textLabel.text.length == 0) continue;
+        if ([NSStringFromClass([c class]) containsString:@"Group"]) continue;
+        CGRect ixf = c.imageView.frame;
+        if (ixf.size.width > 1.0f) sRefRowIconX = ixf.origin.x;
+        CGFloat txl = c.textLabel.frame.origin.x;
+        if (txl > 1.0f) sRefRowTextX = txl;
+        break;   // 一行足够当基准
+    }
+    for (UITableViewCell *c in cells) {
+        UISlider *sl = nil; UILabel *v = nil, *t = nil;
+        for (UIView *sub in c.contentView.subviews) {
+            if (sub.tag == 8614 && [sub isKindOfClass:[UISlider class]]) sl = (UISlider *)sub;
+            else if (sub.tag == 8611 && [sub isKindOfClass:[UILabel class]]) v = (UILabel *)sub;
+            else if (sub.tag == 8613 && [sub isKindOfClass:[UILabel class]]) t = (UILabel *)sub;
+        }
+        if (sl) MKApplyBigSliderFrames(c, sl, v, t);
+    }
 }
 
 #pragma mark - 按 locationMode 置灰无关控件 (v2.0.66.86)
@@ -1020,14 +1060,17 @@ static void MKApplyBigSliderFrames(UITableViewCell *cell, UISlider *slider, UILa
     // v2.0.66.144: 行图标(tag 8615)在左, 标题右移让位。
     UIView *icon = nil;
     for (UIView *v in cell.contentView.subviews) { if (v.tag == 8615) { icon = v; break; } }
-    CGFloat tx = icon ? 58.0f : 16.0f;
+    // v2.0.66.152: 坐标取【原生行实测基准】, 不再写死 16/58 —— 否则文字左缘比原生行差 3~5pt。
+    //   未测到基准(首帧/异常)时按旧口径退回: 图标 16、标题 = 图标 + 42。
+    CGFloat ix = MKRefIconX();
+    CGFloat tx = icon ? (MKRefTextX() > 1.0f ? MKRefTextX() : (ix + 42.0f)) : 16.0f;
     if (H >= 66.0f) {
-        if (icon) icon.frame = CGRectMake(16.0f, 7.0f, 30.0f, 30.0f);
+        if (icon) icon.frame = CGRectMake(ix, 7.0f, 30.0f, 30.0f);
         if (title) title.frame = CGRectMake(tx, 10.0f, W * 0.58f - (tx - 16.0f), 24.0f);
         if (val)   val.frame   = CGRectMake(W * 0.62f, 12.0f, W * 0.38f - 16.0f, 20.0f);
         slider.frame = CGRectMake(16.0f, H - 34.0f, W - 32.0f, 28.0f);
     } else {
-        if (icon) icon.frame = CGRectMake(16.0f, (H - 30.0f) / 2.0f, 30.0f, 30.0f);
+        if (icon) icon.frame = CGRectMake(ix, (H - 30.0f) / 2.0f, 30.0f, 30.0f);
         if (title) title.frame = CGRectMake(tx, (H - 22.0f) / 2.0f, W * 0.30f, 22.0f);
         slider.frame = CGRectMake(W * 0.36f, (H - 28.0f) / 2.0f, W * 0.38f, 28.0f);
         if (val)   val.frame   = CGRectMake(W * 0.76f, (H - 20.0f) / 2.0f, W * 0.24f - 16.0f, 20.0f);
@@ -1057,10 +1100,12 @@ static BOOL MKLayoutBigSliderCell(id owner, UITableViewCell *cell, PSSpecifier *
     cell.textLabel.text   = nil;
     cell.textLabel.numberOfLines = 1;
 
-    // 自建标题：左上。字重/颜色对齐其他设置行(systemFont regular + labelColor), 字号 14(比 15 再小一档)
+    // 自建标题：左上，与原生行标题同口径（v2.0.66.151: 17pt Regular）。
+    //   .144 这里写的是 16pt Medium 并注释「与普通行标题一致」—— 实则 Medium ≠ Regular、
+    //   16 ≠ 17，10 个滑块行比别的行明显偏粗偏小。换实心白卡后对比更强，肉眼一眼看出不统一。
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.tag = 8613;
-    title.font = [UIFont systemFontOfSize:16.0f weight:UIFontWeightMedium];   // v2.0.66.144: 与普通行标题一致
+    title.font = [UIFont systemFontOfSize:17.0f weight:UIFontWeightRegular];
     title.textColor = [UIColor labelColor];
     title.backgroundColor = [UIColor clearColor];
     title.numberOfLines = 1;
@@ -1175,6 +1220,16 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
             id s = [(NSObject *)cell specifier];
             if ([s isKindOfClass:[PSSpecifier class]]) spec = (PSSpecifier *)s;
         }
+        // 🔴 v2.0.66.151: 行标题字体统一。原生行不设字体 -> 完全依赖各 cell 类的默认值
+        //   (PSTableCell 为 17pt Regular)，而滑块行是自建 UILabel -> 两套混用必然不统一。
+        //   此处对「有 specifier 且非分组头」的行显式钉成同一口径；PSGroupCell 的 textLabel
+        //   是组标题(更小/更淡)，绝不能一并改；spec 取不到时不动，保持系统默认。
+        if (spec) {
+            NSString *mkRowCellCls = [spec propertyForKey:@"cell"] ?: @"";
+            if (![mkRowCellCls isEqualToString:@"PSGroupCell"]) {
+                cell.textLabel.font = [UIFont systemFontOfSize:17.0f weight:UIFontWeightRegular];
+            }
+        }
         NSString *rowKey = spec ? [spec propertyForKey:@"key"] : nil;
         // v2.0.66.116: 滑块行改造成大号两行卡片(标题/数值/通栏滑块三层)。
         //   放在灰化判定【之前】—— 灰化只改 userInteractionEnabled + alpha, 与布局正交。
@@ -1191,11 +1246,22 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
             if (rowIcon && isSliderRow) {
                 UIImageView *iv = [[UIImageView alloc] initWithImage:rowIcon];
                 iv.tag = 8615;
-                iv.frame = CGRectMake(16.0f, 7.0f, 30.0f, 30.0f);
+                iv.frame = CGRectMake(MKRefIconX(), 7.0f, 30.0f, 30.0f);   // v2.0.66.152: 跟原生行图标同 x
                 [cell.contentView addSubview:iv];
                 cell.imageView.image = nil;
             } else if (rowIcon) {
                 cell.imageView.image = rowIcon;
+            }
+            // v2.0.66.152: 趁原生行展示时回填实测基准(此刻 cell 已由 PSTableCell 布局完毕)。
+            //   只取「有图标、非滑块、非分组头」的行 —— 正是滑块行要对齐的那一类。
+            if (!isSliderRow && rowIcon && ![cellClsName isEqualToString:@"PSGroupCell"]) {
+                // v2.0.66.153: 刚设完 imageView.image, PSTableCell 还没重新布局 → 不先 layout 就量,
+                //   textLabel 还停在「没图标/复用前」的旧坐标, 基准被量偏(实机: 滑块行文字比原生行靠左)。
+                [cell layoutIfNeeded];
+                CGRect ixf = cell.imageView.frame;
+                if (ixf.size.width > 1.0f) sRefRowIconX = ixf.origin.x;
+                CGFloat txl = cell.textLabel.frame.origin.x;
+                if (txl > 1.0f) sRefRowTextX = txl;
             }
             if (MKLayoutBigSliderCell(self, cell, spec)) {
                 // v2.0.66.117: 行高走【逐行回调 + 缓存】, 不再碰全局 rowHeight。
