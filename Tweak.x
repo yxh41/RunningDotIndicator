@@ -94,6 +94,7 @@
 #include <spawn.h>
 #include <string.h>          // v2.0.22: strcmp 用于无分配类名比较（MKIsFolderIcon 每帧热路径）
 #include <objc/runtime.h>
+#include <objc/message.h>     // v2.0.66.136: objc_msgSend(isWidgetIcon)
 #import <QuartzCore/QuartzCore.h>   // v2.0.66.100: CATransaction（禁隐式动画，见 MKWithoutImplicitActions）
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -175,9 +176,30 @@ static NSInteger const kDotTag  = 9999;
 static char kMKLabelKey;     // 缓存的名字标签视图
 static char kMKBidKey;       // 缓存的 bundleID
 static char kMKIconKey;      // 缓存的 icon 指针（检测视图回收复用）
+static char kMKOverlayRetryKey; // v2.0.66.138: MKUpdate 等 overlay 就绪的重试计数(封顶, 防无限自排期)
 static char kMKLabelIconKey;  // v2.0.3: label→SBIconView 直接指针关联键（层级无关，关文件夹动画重父 label 时不失效）
 static char kMKIndicatorBidKey; // v1.6.63: 指示器归属的 bid（防回收复用导致"乱跑"）
 static char kMKOurBetaKey;     // v2.0.33: 标记「我们脱离的小黄点」——退出时只移除这些，不碰系统原生 TestFlight 黄点徽章
+// v2.0.66.138: label→SBIconView 反向指针改为【弱引用】盒子。
+//   原实现双向 RETAIN(iv 持 label via kMKLabelKey, label 持 iv via kMKLabelIconKey)= 循环引用,
+//   仅在「换图标」分支才断开 → SpringBoard 丢弃的图标视图(文件夹内部 / App 资源库 / Spotlight /
+//   删掉的页面)连同 label、SBIcon 模型全部泄漏, hook 还在这些僵尸视图上继续跑。
+@interface MKWeakRef : NSObject
+@property (nonatomic, weak) id obj;
+@end
+@implementation MKWeakRef
+@end
+static inline UIView *MKLabelOwnerIV(UIView *label) {
+    if (!label) return nil;
+    id v = objc_getAssociatedObject(label, &kMKLabelIconKey);
+    return [v isKindOfClass:[MKWeakRef class]] ? (UIView *)((MKWeakRef *)v).obj : nil;
+}
+static inline void MKSetLabelOwnerIV(UIView *label, UIView *iv) {
+    if (!label) return;
+    MKWeakRef *r = nil;
+    if (iv) { r = [MKWeakRef new]; r.obj = iv; }
+    objc_setAssociatedObject(label, &kMKLabelIconKey, r, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 // v1.6.60: bid → SBIconView 弱引用注册表（替代不可靠的窗口遍历刷新）
 // iOS 16 SpringBoard 在文件夹/滚动/转场等活跃态下，主屏图标视图常不在
 // [UIApplication sharedApplication].windows 的常规遍历可达路径，导致 MKRefreshIconForBundleID
@@ -274,13 +296,81 @@ typedef NS_OPTIONS(NSUInteger, MKHideOpts) {
     MKHideOptAnim   = 1 << 2,   // [layer removeAllAnimations]
     MKHideOptAssoc  = 1 << 3,   // MKAssocLabelBid(lbl, bid)（bid 可为 nil, 内部按清键处理）
 };
+// v2.0.66.136: 藏名所有权标记 —— 只有「我们把一个原本可见的 label 藏起来」才记为 ours。
+//   与 kMKLabelBidKey(判据用, 回收时会被清/会被写到系统本就藏着的 label 上)分离:
+//   复显只认本标记, 系统自己藏着的 label(缩略图 mini 图标 / 负一屏 widget / 回收残留)永远不碰。
+//   修: ① 关文件夹时缩略图名字闪一下 ② 负一屏 widget 冒出随机 App 名 —— 两者都是替换模式
+//   无条件 hidden=NO 把系统藏着的 label 翻了出来。
+static void *kMKLabelOwnedKey = &kMKLabelOwnedKey;
+static inline BOOL MKLabelVisibleNow(UIView *l) {
+    return l && !l.hidden && l.alpha > 0.01f && l.layer.opacity > 0.01f;
+}
+// v2.0.66.138: 所有权拆成两个独立位 —— 我们翻掉的是 hidden 还是 alpha, 复显时只还自己翻的那一位。
+//   .136 只在「完全可见」时才记所有权, 但 hidden=YES 照写 → 系统把 alpha 置 0 准备淡入的那一刻被我们
+//   顺手翻了 hidden、却没记账 → App 退出后没人还 → 名字永久消失。现在:
+//   · MKOwnHidden: 我们把 hidden 从 NO 改成 YES(含 hook 里把系统的 setHidden:NO 压成 YES)
+//   · MKOwnAlpha : 我们把 alpha 从 >0 改成 0 (含 hook 里把系统的 setAlpha:>0 压成 0)
+//   系统【自己】要藏(setHidden:YES / setAlpha:0, 非我们写入)时清掉对应位 → 交还系统, 不再误还。
+enum { MKOwnHidden = 1, MKOwnAlpha = 2 };
+// v2.0.66.138: 我们自己的【复显】写入正在进行 —— 两个 label setter hook 见到它直接透传 orig,
+//   复显写 hidden=NO 时不会被 hook 按「App 仍在运行」压回去(压回后所有权又被清 = 永久藏名)。
+static BOOL sMKOurWrite = NO;
+// v2.0.66.138: 我们自己的【藏名】写入正在进行 —— hook 照常走原判定(保留其掐动画/种关联键的副作用,
+//   行为与 .137 一致), 只是不把这次 hidden=YES / alpha=0 误判成「系统主动要藏」而清掉所有权。
+static BOOL sMKOurHide = NO;
+static inline NSUInteger MKLabelOwnBits(UIView *l) {
+    if (!l) return 0;
+    id v = objc_getAssociatedObject(l, &kMKLabelOwnedKey);
+    return [v isKindOfClass:[NSNumber class]] ? [v unsignedIntegerValue] : 0;
+}
+static inline void MKSetLabelOwnBits(UIView *l, NSUInteger bits) {
+    if (!l) return;
+    objc_setAssociatedObject(l, &kMKLabelOwnedKey, bits ? @(bits) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static inline BOOL MKLabelOwned(UIView *l) { return MKLabelOwnBits(l) != 0; }
+static inline void MKAddLabelOwned(UIView *l, NSUInteger bits) {
+    if (!l || !bits) return;
+    NSUInteger cur = MKLabelOwnBits(l);
+    if ((cur | bits) != cur) MKSetLabelOwnBits(l, cur | bits);
+}
+static inline void MKClearLabelOwned(UIView *l, NSUInteger bits) {
+    if (!l) return;
+    NSUInteger cur = MKLabelOwnBits(l);
+    if (cur & bits) MKSetLabelOwnBits(l, cur & ~bits);
+}
+static inline void MKSetLabelOwned(UIView *l, BOOL owned) {
+    if (owned) MKAddLabelOwned(l, MKOwnHidden | MKOwnAlpha); else MKSetLabelOwnBits(l, 0);
+}
 static void MKHideLabelView(UIView *lbl, NSString *bid, MKHideOpts opts) {
     if (!lbl) return;
+    // v2.0.66.138: 按位记账 —— 只记我们这一次真正翻掉的那一位
+    NSUInteger bits = 0;
+    if (!lbl.hidden) bits |= MKOwnHidden;
+    if ((opts & MKHideOptAlpha) && (lbl.alpha > 0.01f || lbl.layer.opacity > 0.01f)) bits |= MKOwnAlpha;
+    MKAddLabelOwned(lbl, bits);
+    BOOL prevH = sMKOurHide; sMKOurHide = YES;
     lbl.hidden = YES;
     if (opts & MKHideOptAlpha)  { lbl.alpha = 0.0f; lbl.layer.opacity = 0.0f; }
     if (opts & MKHideOptOpaque) { lbl.opaque = NO; }
+    sMKOurHide = prevH;
     if (opts & MKHideOptAnim)   { [lbl.layer removeAllAnimations]; }
     if (opts & MKHideOptAssoc)  { MKAssocLabelBid(lbl, bid); }
+}
+// v2.0.66.138: 唯一复显写入口 —— 只还所有权位对应的属性, 写入期间 hook 透传(不被压回)。
+//   animated=YES 用于 App 退出时 0.15s 淡回(动画 block 同步执行, sMKOurWrite 覆盖其中写入)。
+static void MKWriteOwnedRestore(UIView *label, BOOL animated) {
+    NSUInteger bits = MKLabelOwnBits(label);
+    if (!bits) return;
+    BOOL prevW = sMKOurWrite; sMKOurWrite = YES;
+    void (^w)(void) = ^{
+        if (bits & MKOwnHidden) label.hidden = NO;
+        if (bits & MKOwnAlpha)  { label.alpha = 1.0f; label.layer.opacity = 1.0f; }
+        label.opaque = NO;
+    };
+    if (animated) [UIView animateWithDuration:0.15 animations:w];
+    else w();
+    sMKOurWrite = prevW;
+    MKSetLabelOwnBits(label, 0);
 }
 static UIView *MKContainerForIconView(UIView *iv) {
     if (!iv) return nil;
@@ -500,9 +590,8 @@ static CGFloat MKIconCornerRadius(UIView *iv) {
     //   这是 .87/.88「只改桌面没改预览 → 预览比桌面好看」的镜像版本, 教训一致: 两边必须同构。
     return m * MKBadgeCornerRatio;
 }
-// 角标模式 / 底沿下划线模式下不抢名字位置 → 所有藏名逻辑统一失效
-// v2.0.66.114: 原 `!= MKLocationBadge` 只豁免角标一种；改为【只有替换模式才藏名】(白名单反转)，
-//   新增的 MKLocationUnderline 自动继承「不写任何 label 属性」⇒ 零三顽疾。
+// 非替换模式(角标 / 侧边竖条)不抢名字位置 → 所有藏名逻辑统一失效
+// v2.0.66.114: 【只有替换模式才藏名】(白名单反转), 新增的非替换模式自动继承「不写任何 label 属性」。
 static BOOL MKHideNames(void) {
     // v2.0.66.121: 混搭模式 —— 全局门控语义改为「任一分区为替换模式则名字隐藏 machinery 需存活」。
     //   逐 label 的藏名判据不再走此函数, 改走 MKHideNamesForView / MKLocationModeForBid(按分区模式)。
@@ -718,30 +807,24 @@ static CGRect MKIndicatorFrameInOverlay(SBIconView *iv, UIView *overlay, MKConfi
     }
     CGFloat indW = (cfg.shape == MKShapeDot) ? cfg.dotSize : cfg.barWidth;
     CGFloat indH = (cfg.shape == MKShapeDot) ? cfg.dotSize : cfg.barHeight;
-    // v2.0.66.114: 底沿下划线 —— 画在图标底沿与名称之间的窄缝里, 名称保持可见(不藏名)。
-    //   几何基准与角标模式同源(MKBadgeBaseView = 图标图片真实 bounds), 故复用同一套解析与
-    //   sBidToBadgeR 缓存; 与角标的唯一区别是【取底沿下方】而非【取角落】。
-    //   ⚠️ 本分支 frame 不加 MKBadgeFrameExtra 扩边 —— 下划线是直填矩形, 不像弧线要容纳圆头。
-    // v2.0.66.121: 改用逐 icon 的 mode(已在 L644 按分区算出), 不再用全局 cfg.locationMode(主屏别名)。
-    if (mode == MKLocationUnderline) {
-        UIView *ubase = MKBadgeBaseView((UIView *)iv);
-        CGRect ur;
-        if (ubase) {
-            ur = [overlay convertRect:ubase.bounds fromView:ubase];
+    // v2.0.66.133: 侧边竖条 —— 与角标同源(MKBadgeBaseView 几何), 取【侧沿】。
+    //   长 = 图标高 × sideLengthRatio; 粗 = sideThickness; 距侧沿 = sideGap;
+    //   左右由全局 sidePosition(NO=右 / YES=左)。直填矩形, 同样不加 MKBadgeFrameExtra 扩边。
+    if (mode == MKLocationSide) {
+        UIView *sbase = MKBadgeBaseView((UIView *)iv);
+        CGRect sr;
+        if (sbase) {
+            sr = [overlay convertRect:sbase.bounds fromView:sbase];
         } else {
             CGFloat side = MIN(iv.bounds.size.width, iv.bounds.size.height);
-            ur = [overlay convertRect:CGRectMake(0, 0, side, side) fromView:(UIView *)iv];
+            sr = [overlay convertRect:CGRectMake(0, 0, side, side) fromView:(UIView *)iv];
         }
-        if (CGRectIsEmpty(ur)) return CGRectZero;
-        CGFloat uw = ur.size.width * cfg.underlineWidthRatio;
-        CGFloat uh = cfg.underlineThickness;
-        // v2.0.66.115: Dock / 无名称区容器(原生不显示名字) —— 与主屏【完全同款】:
-        //   同一个「与图标距离」滑块、同一个正向 gap, 线画在图标底沿下方。
-        //   (用户实机已用其他插件隐藏 Dock 背景 ⇒ 越出 Dock 原生边界无视觉问题;
-        //    且本工程 overlay 自身 clipsToBounds=NO, 只要 Dock 容器不裁剪就能正常显示。)
-        //   保留 label 变量仅为语义清晰 —— 此处不做任何容器分支, 两条路径逐字同构。
-        CGFloat uy = CGRectGetMaxY(ur) + cfg.underlineGap;
-        return CGRectMake(CGRectGetMidX(ur) - uw/2.0f, uy, uw, uh);
+        if (CGRectIsEmpty(sr)) return CGRectZero;
+        CGFloat sl = sr.size.height * cfg.sideLengthRatio;   // 竖条长按图标【高】缩放
+        CGFloat st = cfg.sideThickness;                       // 粗(竖条宽)
+        CGFloat sx = cfg.sidePosition ? (CGRectGetMinX(sr) - cfg.sideGap - st)  // 左
+                                      : (CGRectGetMaxX(sr) + cfg.sideGap);       // 右
+        return CGRectMake(sx, CGRectGetMidY(sr) - sl/2.0f, st, sl);
     }
     UIView *label = MKGetCachedLabel(iv);
     CGRect r;
@@ -820,21 +903,19 @@ static CGRect MKIndicatorFrameFromCache(NSString *bid, UIView *overlay, MKConfig
         return CGRectMake(r.origin.x - MKBadgeFrameExtra, r.origin.y - MKBadgeFrameExtra,
                           r.size.width + 2*MKBadgeFrameExtra, r.size.height + 2*MKBadgeFrameExtra);
     }
-    // v2.0.66.114: 底沿下划线(离屏页) —— 直接复用 sBidToBadgeR 缓存(与角标同一份几何基准)。
-    //   ⚠️ 本路径【不判 Dock】、统一按下划线几何返回: 离屏图标无 label 可查, 任何判据都不可靠
-    //   (iconCornerRadius 缓存对 Dock 同样 >0, 不能用来区分有无名称区)。而这不影响正确性 ——
-    //   切模式回调里 MKMigrateIndicatorsInPlace 之后紧跟 MKRefreshAllIcons() 全树 BFS,
-    //   对每个图标调 MKUpdate → 走 live 的 MKIndicatorFrameInOverlay(能查 label.superview)
-    //   → Dock 在同一趟里即被纠正为降级小圆点。Dock 常驻可见, 不存在"纠正不到"的窗口。
-    // v2.0.66.121: 改用逐 bid 的 mode(本函数 L744 已按缓存分区模式算出), 不再用全局 cfg.locationMode。
-    if (mode == MKLocationUnderline) {
-        NSValue *uv = sBidToBadgeR ? sBidToBadgeR[bid] : nil;
-        if (!uv) return CGRectZero;
-        CGRect ur = uv.CGRectValue;
-        CGFloat uw = ur.size.width * cfg.underlineWidthRatio;
-        CGFloat uh = cfg.underlineThickness;
-        CGFloat uy = CGRectGetMaxY(ur) + cfg.underlineGap;
-        return CGRectMake(CGRectGetMidX(ur) - uw/2.0f, uy, uw, uh);
+    // v2.0.66.134: 🔴 侧边竖条(离屏页) —— .133 漏了本分支, Side 模式 fall-through 到下方
+    //   Replace 分支, 用 name label 矩形(sBidToReplaceR)算 frame ⇒ 竖条画到名字区而非图标侧沿
+    //   (用户实机「混搭切竖条位置错误」), 且离屏页只能等翻到那页 live 纠正 ⇒ 切换不及时。
+    //   修法: 与 live 的 MKIndicatorFrameInOverlay(L749)逐字同构, 复用同一份 sBidToBadgeR 缓存。
+    if (mode == MKLocationSide) {
+        NSValue *sv = sBidToBadgeR ? sBidToBadgeR[bid] : nil;
+        if (!sv) return CGRectZero;
+        CGRect sr = sv.CGRectValue;
+        CGFloat sl = sr.size.height * cfg.sideLengthRatio;
+        CGFloat st = cfg.sideThickness;
+        CGFloat sx = cfg.sidePosition ? (CGRectGetMinX(sr) - cfg.sideGap - st)
+                                      : (CGRectGetMaxX(sr) + cfg.sideGap);
+        return CGRectMake(sx, CGRectGetMidY(sr) - sl/2.0f, st, sl);
     }
     NSValue *v = sBidToReplaceR ? sBidToReplaceR[bid] : nil;
     if (!v) return CGRectZero;
@@ -1157,7 +1238,7 @@ static NSString *MKGetCachedBid(SBIconView *iv) {
         if (oldLabel) {
             MKAssocLabelBid(oldLabel, nil);
             // v2.0.3: 回收复用时顺手清掉 label→iv 直接指针关联，避免跨 icon 复用残留旧 iv
-            objc_setAssociatedObject(oldLabel, &kMKLabelIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MKSetLabelOwnerIV(oldLabel, nil);
         }
         objc_setAssociatedObject(iv, &kMKBidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(iv, &kMKLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1193,6 +1274,16 @@ static NSString *MKGetCachedBid(SBIconView *iv) {
         return nil;
     }
 
+    // v2.0.66.136: 负一屏/主屏小组件(SBWidgetIcon 等)不是 App 图标 → 不参与藏名/指示器。
+    //   旧版它们能经 applicationBundleID 拿到宿主 App 的 bid → 走完整 MKUpdate → 替换模式
+    //   无条件 hidden=NO 把 widget(或回收残留)上藏着的名字翻出来 = 负一屏随机冒 App 名。
+    {
+        static SEL sIsWidgetSel = NULL;
+        if (!sIsWidgetSel) sIsWidgetSel = NSSelectorFromString(@"isWidgetIcon");
+        if ([icon respondsToSelector:sIsWidgetSel] &&
+            ((BOOL(*)(id,SEL))objc_msgSend)(icon, sIsWidgetSel)) return nil;
+        if (strstr(class_getName([icon class]), "Widget") != NULL) return nil;
+    }
     NSString *bid = objc_getAssociatedObject(iv, &kMKBidKey);
     if (bid) return bid;
     if ([icon respondsToSelector:@selector(applicationBundleID)]) {
@@ -1226,7 +1317,7 @@ static UIView *MKGetCachedLabelEx(SBIconView *iv, UIView **outForeign) {
         // 若它已被「别的（活着的）iconView」占用，说明本 iv 被回收复用、旧 label
         // 残留串台（Dock 槽位 Safari 图标显示成抖音极速版即此），失效重找。
         // 注意：owner==nil（首次/回收后刚被 MKGetCachedBid 清掉 kMKLabelIconKey）属正常，不拒。
-        UIView *owner = objc_getAssociatedObject(label, &kMKLabelIconKey);
+        UIView *owner = MKLabelOwnerIV(label);
         if (owner && owner != (id)iv) {
             objc_setAssociatedObject(iv, &kMKLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (outForeign) *outForeign = label;   // v2.0.66.47: 带出案发对象（原地丢弃 → 上层永远看不见）
@@ -1241,7 +1332,7 @@ static UIView *MKGetCachedLabelEx(SBIconView *iv, UIView **outForeign) {
         // v2.0.35: 若找到的 label 已绑定到别的 iconView，说明它是邻位/回收残留，
         // 不缓存给本 iv（否则仍会串台），直接返回 nil 让调用方走 FALLBACK。
         // owner==nil 或 owner==iv 才是本 iv 的合法 label。
-        UIView *owner = objc_getAssociatedObject(label, &kMKLabelIconKey);
+        UIView *owner = MKLabelOwnerIV(label);
         if (owner && owner != (id)iv) {
             if (outForeign) *outForeign = label;   // v2.0.66.47: 带出案发对象（此路更权威——策略1 走的是 SBIconView 系统 accessor，返回的就是本 iv 当下真正挂着的那张 label）
             label = nil;
@@ -1251,7 +1342,7 @@ static UIView *MKGetCachedLabelEx(SBIconView *iv, UIView **outForeign) {
             // 关文件夹缩回动画期间 iOS 会把内部 App 的 label 临时重父到动画层，
             // 使 MKLabelToBid 的 superview 层级查找全部失效 → 漏藏 → 名称闪现。
             // 直接指针随 label 对象自身走，重父/重建时仍可被 MKLabelToBid 取出，绕过层级解出 bid。
-            objc_setAssociatedObject(label, &kMKLabelIconKey, iv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MKSetLabelOwnerIV(label, iv);
             if (outForeign) *outForeign = nil;     // 已找到本 iv 的合法 label，前面那次陈旧缓存不再视为案发对象
         }
     }
@@ -1922,6 +2013,12 @@ static BOOL MKIsDisabled() {
     }
     return sDisabled;
 }
+// v2.0.66.138: 插件当前是否「不该碰任何名字」(紧急开关 / 设置里关掉总开关)。
+//   label hook 此前不看这两个开关 → 关掉插件后 MKRunningBidForLabel 路径仍按「App 在运行」
+//   把名字压着, 复显又被压回 → 运行中 App 既无指示器也无名字。
+static inline BOOL MKTweakInactive(void) {
+    return MKIsDisabled() || ![MKConfig sharedConfig].enabled;
+}
 
 // ─── 安全包裹 ────────────────────────────────────────────────
 static void MKSafe(void (^block)(void)) {
@@ -2442,7 +2539,7 @@ static NSString *MKLabelToBid(UIView *label) {
     // 关文件夹缩回动画末尾系统把内部 App label 临时重父/重建，策略1/2 的 superview 链断开 →
     // 漏藏 → 名称闪现；此处直接从 label 自身取 iv 再取 bid，完全不依赖视图层级。
     // 仅当 (1) iv 当前仍声明持有本 label（防回收复用残留）且 (2) 该 bid 确在 sHiddenBids 时采信。
-    UIView *ivForLabel = objc_getAssociatedObject(label, &kMKLabelIconKey);
+    UIView *ivForLabel = MKLabelOwnerIV(label);
     if (ivForLabel && ivCls && (UIView *)objc_getAssociatedObject(ivForLabel, &kMKLabelKey) == label) {
         if (MKIsFolderIcon((SBIconView *)ivForLabel)) {
             id fIcon = [(SBIconView *)ivForLabel icon];
@@ -2509,7 +2606,7 @@ static NSString *MKRunningBidForLabel(UIView *label) {
         return MKGetCachedBid(siv);
     };
     NSString *b = nil;
-    UIView *ivForLabel = objc_getAssociatedObject(label, &kMKLabelIconKey);
+    UIView *ivForLabel = MKLabelOwnerIV(label);
     if (ivForLabel && (UIView *)objc_getAssociatedObject(ivForLabel, &kMKLabelKey) == label) {
         b = bidOf(ivForLabel);
     }
@@ -2717,7 +2814,7 @@ static BOOL MKDockStrayHide(SBIconView *iv, BOOL *outStray) {
             // v2.0.65 配方(必须成对): 【清两枚过期键 + 藏】。
             // 只藏不清键 → 下一帧 owner 仍不符 → 再次进入本分支 → 每帧重入、永不收敛, 反而不如 v2.0.65;
             // 清键后 owner 回落为 nil, 下帧由 MKGetCachedLabelEx 正常绑定给真实属主并自动解钉(对称 restore)。
-            objc_setAssociatedObject(foreign, &kMKLabelIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MKSetLabelOwnerIV(foreign, nil);
             objc_setAssociatedObject(foreign, &kMKLabelBidKey,  nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             // v2.0.66.89 (S3b): 角标模式下若这个 label 属于【dock 里的文件夹缩略图】→ 只清键不藏。
             //   dockCtx 对 dock 文件夹的 mini SBIconView 恒真(祖先链含 SBDockIconListView),
@@ -2848,7 +2945,7 @@ static void *MKResolveOrigIMP(NSMutableDictionary *byClass, CFMutableDictionaryR
 // 返回 useBid（非 nil = 该藏名）；具体「压制复显」由调用方据自身语义执行(setHidden 改 hidden / setAlpha 改 a 后调 orig)。
 static NSString *MKShouldHideLabel(UIView *label, NSString *bid, BOOL *outMapOnly) {
     // v2.0.66.80: 角标模式不抢名字位置 → 源头切断所有藏名判定（名字永不藏）
-    // v2.0.66.114: 改为【只有替换模式才藏名】—— 底沿下划线同样不写 label, 一并豁免。
+    // v2.0.66.114: 改为【只有替换模式才藏名】—— 其余模式同样不写 label, 一并豁免。
     // v2.0.66.121: 混搭模式 —— 逐 icon 判据: 仅该 label 所属分区(主屏/Dock/文件夹)的模式为替换才从源头切断。
     if (MKLocationModeForIconView(MKIconViewForLabel(label)) != MKLocationReplace) return nil;
     NSString *mapBid = (sHiddenLabelToBid ? [sHiddenLabelToBid objectForKey:(id)label] : nil);
@@ -2884,6 +2981,14 @@ static NSString *MKShouldHideLabel(UIView *label, NSString *bid, BOOL *outMapOnl
 }
 
 static void MKSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    // v2.0.66.138: 我们自己的写入 / 插件未启用 → 原样透传, 不判定、不记账
+    if (sMKOurWrite || MKTweakInactive()) {
+        void(*o0)(id,SEL,BOOL) = (void(*)(id,SEL,BOOL))MKResolveOrigIMP(sOrigSetHiddenByClass, sOrigSetHiddenByClassCF, self);
+        if (o0 && o0 != (void(*)(id,SEL,BOOL))MKSetHiddenHook) {
+            @try { o0(self, _cmd, hidden); } @catch (NSException *e) {}
+        }
+        return;
+    }
     // v2.0.66.86: 角标模式不再整段透传 —— .85 的整段早退把「纠正 iOS 原生非法名字」
     // (dock 串名 / 缩略图闪名) 一起关掉了, 那是用户实机两症在角标模式下依旧复现的真因。
     // 现按职责拆两路: 替换模式走原全套(含我们主动藏名); 角标模式只走纠正路径。
@@ -2920,6 +3025,7 @@ static void MKSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
         }
         return;
     }
+    BOOL mkInHidden = hidden;   // v2.0.66.136: 记下调用方原意, 用于判定「是否由我们翻转」
     @try {
         NSString *bid = MKLabelToBid((UIView *)self);
         // v2.0.3: 关文件夹窗口内有界定向诊断（仅 debug 开 + sFolderClosing 时）
@@ -2945,6 +3051,10 @@ static void MKSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
             hidden = YES;
             [((UIView *)self).layer removeAllAnimations];
         }
+        // v2.0.66.136: 系统想显示、被我们压成隐藏 → 记所有权(日后只还这种)
+        // v2.0.66.138: 按位记; 系统自己要藏(非我们的藏名写入) → 交还 hidden 位
+        if (!mkInHidden && hidden) MKAddLabelOwned((UIView *)self, MKOwnHidden);
+        else if (mkInHidden && !sMKOurHide) MKClearLabelOwned((UIView *)self, MKOwnHidden);
     } @catch (NSException *e) {}
     void(*orig)(id,SEL,BOOL) = (void(*)(id,SEL,BOOL))MKResolveOrigIMP(sOrigSetHiddenByClass, sOrigSetHiddenByClassCF, self);
     // v1.6.88: 终防自递归/坏 orig —— 若继承链查表误把 hook 自身当 orig 捕回（未来回归），
@@ -2955,6 +3065,14 @@ static void MKSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
     }
 }
 static void MKSetAlphaHook(id self, SEL _cmd, CGFloat a) {
+    // v2.0.66.138: 同 MKSetHiddenHook
+    if (sMKOurWrite || MKTweakInactive()) {
+        void(*o0)(id,SEL,CGFloat) = (void(*)(id,SEL,CGFloat))MKResolveOrigIMP(sOrigSetAlphaByClass, sOrigSetAlphaByClassCF, self);
+        if (o0 && o0 != (void(*)(id,SEL,CGFloat))MKSetAlphaHook) {
+            @try { o0(self, _cmd, a); } @catch (NSException *e) {}
+        }
+        return;
+    }
     // v2.0.66.86: 同 MKSetHiddenHook —— 角标模式保留「纠正 iOS 原生非法名字」这一路,
     // 只有我们主动藏名那一路才随 MKHideNames() 关。见 MKFixStrayNames 注释。
     if (!MKHideNamesForView((UIView*)self)) {
@@ -2979,6 +3097,7 @@ static void MKSetAlphaHook(id self, SEL _cmd, CGFloat a) {
         }
         return;
     }
+    CGFloat mkInAlpha = a;   // v2.0.66.136
     @try {
         NSString *bid = MKLabelToBid((UIView *)self);
         // v2.0.3: 关文件夹窗口内有界定向诊断（setAlpha: 复显路径）
@@ -3007,6 +3126,10 @@ static void MKSetAlphaHook(id self, SEL _cmd, CGFloat a) {
             a = 0.0f;
             [((UIView *)self).layer removeAllAnimations];
         }
+        // v2.0.66.138: 按位记(不再要求 !hidden —— hidden 往往正是我们先翻的, .136 因此漏记);
+        //   系统自己置 0 → 交还 alpha 位
+        if (mkInAlpha > 0.01f && a <= 0.0f) MKAddLabelOwned((UIView *)self, MKOwnAlpha);
+        else if (mkInAlpha <= 0.01f && !sMKOurHide) MKClearLabelOwned((UIView *)self, MKOwnAlpha);
     } @catch (NSException *e) {}
     void(*orig)(id,SEL,CGFloat) = (void(*)(id,SEL,CGFloat))MKResolveOrigIMP(sOrigSetAlphaByClass, sOrigSetAlphaByClassCF, self);
     // v1.6.88: 终防自递归/坏 orig（见 MKSetHiddenHook 注释）
@@ -3036,6 +3159,7 @@ static void MKLabelDidMoveToWindowHook(id self, SEL _cmd) {
         @catch (NSException *e) { RDLog(@"MKLabelDidMoveToWindowHook orig EXCEPTION: %@", e.reason); }
     }
     @try {
+        if (MKTweakInactive()) return;   // v2.0.66.138: 插件未启用 → 不干预
         // v2.0.66.86: .85 在此整段早退 → 角标模式下 foreign 容器(dock/负一屏/widget)的
         // 「进 window 创建点纠正」也一起没了。现拆两路: 角标模式只走纠正, 不走主动藏名。
         if (!MKHideNamesForView((UIView*)self)) {
@@ -3092,7 +3216,7 @@ static void MKLabelDidMoveToSuperviewHook(id self, SEL _cmd) {
         // 门控从 MKHideNames() 换成 MKFixStrayNames()。
         if (!MKFixStrayNames()) return;
         UIView *lbl = (UIView *)self;
-        UIView *storedOwner = objc_getAssociatedObject(lbl, &kMKLabelIconKey);
+        UIView *storedOwner = MKLabelOwnerIV(lbl);
         if (!storedOwner) return; // 全新 label（kMKLabelIconKey 尚未/已被清）→ 非复用串台，不处理
         // v2.0.66.4: 改「祖先链属主判定」替代几何反解(MKIconViewForLabel) —— 灭 Dock 串名。
         // 旧判据 realIV=MKIconViewForLabel(lbl) 在 Dock 横向紧凑排布下歧义(相邻槽位中心距≤图标宽)，
@@ -3127,7 +3251,7 @@ static void MKLabelDidMoveToSuperviewHook(id self, SEL _cmd) {
             //       owner 校验依赖它) → 【无条件保留, 两模式都做】;
             //     · 藏名     = 干预 → 替换模式照旧(MKHideNames() 恒真短路, 行为一字不变);
             //                  角标模式仅在 MKBadgeMayEraseName 许可的位置(dock/负一屏/widget)才藏。
-            objc_setAssociatedObject(lbl, &kMKLabelIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            MKSetLabelOwnerIV(lbl, nil);
             MKAssocLabelBid(lbl, nil);
             if (MKHideNamesForView(lbl) || MKBadgeMayEraseName(lbl)) {
                 MKHideLabelView(lbl, nil, MKHideOptAlpha);
@@ -3184,13 +3308,21 @@ static BOOL MKViewInFolderThumb(UIView *v) {
 //   带 kMKLabelBidKey 关联键(MKAssocLabelBid 写入) 或 命中 sHiddenLabelToBid 指针表。
 // 系统自己藏的(stray 名字被 MKFixStrayNames 擦掉 / 编辑态)一律不碰, 否则会把刚擦掉的
 // stray 名字重新翻出来(.85 血案同源)。stray 容器内亦只清键不复显。
+// v2.0.66.136: 无条件版复显(禁用插件 / 关总开关用) —— 仍只还【我们藏的】, 不分容器。
+static void MKUnhideOwnedLabel(UIView *label) {
+    if (!label) return;
+    MKWriteOwnedRestore(label, NO);   // v2.0.66.138: 按位还 + hook 透传(不被压回)
+    MKAssocLabelBid(label, nil);
+}
 static void MKRestoreLabelIfOurs(UIView *label) {
     if (!label) return;
-    if (!label.hidden && label.alpha > 0.99f) return;   // 已可见 → 零写入(最常见路径)
-    NSString *ourBid = objc_getAssociatedObject(label, &kMKLabelBidKey);
-    BOOL ours = (ourBid.length != 0);
-    if (!ours && sHiddenLabelToBid && [sHiddenLabelToBid objectForKey:(id)label]) ours = YES;
-    if (!ours) return;                                   // 系统藏的 → 不碰
+    // v2.0.66.136: 所有权改认 kMKLabelOwnedKey(见 MKHideLabelView)。旧判据(kMKLabelBidKey /
+    //   sHiddenLabelToBid)会命中「系统本就藏着、我们只是写了关联键」的 label → 复显 = 制造闪名。
+    if (!MKLabelOwned(label)) {                          // 系统藏的 → 不碰
+        if (objc_getAssociatedObject(label, &kMKLabelBidKey)) MKAssocLabelBid(label, nil);
+        return;
+    }
+    if (MKLabelVisibleNow(label) && label.alpha > 0.99f) { MKSetLabelOwned(label, NO); MKAssocLabelBid(label, nil); return; }
     // v2.0.66.88: 跳过复显的条件收窄。
     //   · foreign 容器(dock/负一屏/widget): 两模式都仍在擦(原生无名) → 复显会与自己互搏, 只清键。
     //   · 文件夹缩略图: 角标模式已【交还系统】(不再擦) → 我们过去藏的必须复原, 否则是残留干预;
@@ -3201,12 +3333,10 @@ static void MKRestoreLabelIfOurs(UIView *label) {
     if (MKHideNamesForView(label)
           ? (MKForeignContainerCtx(label) != nil || MKViewInFolderThumb(label))
           : MKBadgeMayEraseName(label)) {
-        MKAssocLabelBid(label, nil);                     // 只清键不复显
+        MKAssocLabelBid(label, nil);                     // 只清键不复显(所有权保留: 离开该容器后仍可还原)
         return;
     }
-    label.hidden = NO;
-    label.alpha = 1.0f;
-    label.layer.opacity = 1.0f;
+    MKWriteOwnedRestore(label, NO);   // v2.0.66.138: 按位还 + hook 透传(不被压回)
     MKAssocLabelBid(label, nil);
 }
 
@@ -3245,7 +3375,9 @@ static NSString *MKFolderThumbBid(UIView *v) {
 static NSMutableDictionary *sOrigSetIconLabelAlphaByClass = nil;
 static BOOL MKClassIsSubclass(Class sub, Class c); // 前向声明（定义于文件后部 ~2106；新增 MKHookSBIconViewAlpha 在 2030 行即用，须先声明以免 -Werror 隐式函数声明）
 static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
+    CGFloat mkInIconA = a;   // v2.0.66.138
     @try {
+        if (MKTweakInactive()) { /* v2.0.66.138: 插件未启用 → 不干预, 直接走 orig */ } else
         // v2.0.66.85: 角标模式下两分支(hasBid / dock 上下文)注定不成立 → 跳过整段判定,
         // 省 MKGetCachedBid + MKViewInFolderThumb 祖先链 + MKLabelInDock。
         // v2.0.66.86: 改为 if/else —— 角标模式不是"什么都不做", 而是走下方 else 的
@@ -3275,6 +3407,9 @@ static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
             if (lbl) {
                 [lbl.layer removeAllAnimations];
                 MKHideLabelView(lbl, bid, MKHideOptAssoc);
+                // v2.0.66.138: 系统想经本 setter 把名字淡回(a>0)被我们压成 0 → 记 alpha 位,
+                //   否则复显只还 hidden, label 仍停在 alpha 0 = 看不见
+                if (mkInIconA > 0.01f) MKAddLabelOwned(lbl, MKOwnAlpha);
             }
         } else {
             // v2.0.66.31: dock 上下文钉 alpha=0 —— 覆盖「随机名(非运行中 app)经 setIconLabelAlpha: 补回可见」的复用回弹(创建点钩子漏掉的瞬态)。
@@ -3327,7 +3462,7 @@ static void MKSetIconLabelAlphaHook(id self, SEL _cmd, CGFloat a) {
     // v2.0.66.86: 角标模式整段跳过 —— 我们没藏名, β点不会被我们带走, 系统自己管即可。
     // (.85 曾特意注释"不能在此 return, 尾部这段与藏名无关必须继续执行" —— 那个判断是错的:
     //  这段的因果链源头正是"藏名把 β点一起藏了", 角标模式下它是纯粹的多余干预。)
-    if (MKHideNamesForView((UIView*)self) && [MKConfig sharedConfig].keepBetaDot) {
+    if (!MKTweakInactive() && MKHideNamesForView((UIView*)self) && [MKConfig sharedConfig].keepBetaDot) {
         NSMutableArray *mkSt = [NSMutableArray arrayWithArray:(NSArray *)[self subviews]];
         while (mkSt.count > 0) {
             UIView *mkV = [mkSt lastObject]; [mkSt removeLastObject];
@@ -3550,13 +3685,7 @@ static void MKUpdate(SBIconView *self) {
             // v2.0.66.90 (B2): opaque=YES → NO。系统从不给透明背景的图标名 label 设 opaque,
             // 设 YES 会让 CA 跳过下层合成 → 渲染未定义内容一帧(闪)。此分支仅在插件被禁用时
             // 走到, 不是闪名主路径, 但同属客观错误, 一并纠正。复显本身保留(禁用必须还名字)。
-            if (label) {
-                label.hidden = NO;
-                label.alpha = 1.0f;
-                label.layer.opacity = 1.0f;
-                label.opaque = NO;
-                MKAssocLabelBid(label, nil);
-            }
+            if (label) MKUnhideOwnedLabel(label);   // v2.0.66.136: 只还我们藏的
             return;
         }
 
@@ -3565,13 +3694,7 @@ static void MKUpdate(SBIconView *self) {
             MKRemoveAllIndicators();
             UIView *label = MKGetCachedLabel(self);
             // v2.0.66.90 (B2): 同上, opaque=YES → NO。
-            if (label) {
-                label.hidden = NO;
-                label.alpha = 1.0f;
-                label.layer.opacity = 1.0f;
-                label.opaque = NO;
-                MKAssocLabelBid(label, nil);
-            }
+            if (label) MKUnhideOwnedLabel(label);   // v2.0.66.136: 只还我们藏的
             return;
         }
 
@@ -3671,8 +3794,7 @@ static void MKUpdate(SBIconView *self) {
                 // v2.0.66.90 (B2): 角标模式不写回可见性(我们从未藏它, 无可恢复);
                 // 替换模式保留写回, opaque 由 YES 纠正为 NO。详见上方 B2 完整说明。
                 if (lbl) {
-                    if (MKHideNamesForView((UIView*)self)) { lbl.hidden = NO; lbl.alpha = 1.0f; lbl.layer.opacity = 1.0f; lbl.opaque = NO; }
-                    MKAssocLabelBid(lbl, nil);
+                    MKRestoreLabelIfOurs(lbl);   // v2.0.66.136: 两模式统一, 只还我们藏的
                 }
                 UIView *fi = MKFindIndicator(fBid);
                 if (fi) MKRemoveIndicatorForBid(fBid);
@@ -3690,8 +3812,7 @@ static void MKUpdate(SBIconView *self) {
                 // v2.0.66.90 (B2): 角标模式不写回可见性(我们从未藏它, 无可恢复);
                 // 替换模式保留写回, opaque 由 YES 纠正为 NO。详见上方 B2 完整说明。
                 if (lbl) {
-                    if (MKHideNamesForView((UIView*)self)) { lbl.hidden = NO; lbl.alpha = 1.0f; lbl.layer.opacity = 1.0f; lbl.opaque = NO; }
-                    MKAssocLabelBid(lbl, nil);
+                    MKRestoreLabelIfOurs(lbl);   // v2.0.66.136: 两模式统一, 只还我们藏的
                 }
                 UIView *fi = MKFindIndicator(fBid);
                 if (fi) MKRemoveIndicatorForBid(fBid);
@@ -3919,17 +4040,9 @@ static void MKUpdate(SBIconView *self) {
             //   name label 是客观错误(CA 跳过下层合成 → 渲染未定义内容一帧)。改为与 L3486/L3504
             //   同构的条件恢复: 稳态零写入, 只在确实被我们藏住时(切模式残留)恢复一次。
             //   替换模式路径不变(仍需无条件复显), 仅把 opaque=YES 纠正为 NO。
-            if (label) {
-                if (MKHideNamesForView((UIView*)self)) {
-                    label.hidden = NO;
-                    label.alpha = 1.0f;
-                    label.layer.opacity = 1.0f;
-                    label.opaque = NO;
-                    MKAssocLabelBid(label, nil);
-                } else {
-                    MKRestoreLabelIfOurs(label);
-                }
-            }
+            // v2.0.66.136: 替换模式也改为条件恢复 —— 无条件 hidden=NO 会把系统藏着的
+            //   label(文件夹缩略图 mini 图标 / 负一屏 widget / 回收残留旧名)翻出来 = 两个闪名 bug 的主路径。
+            if (label) MKRestoreLabelIfOurs(label);
             MKRemovePending(bundleID);  // v1.5.6+: 清除 pending 状态
             MKRemoveFadingLabel(bundleID); // v1.5.8: 清除渐隐状态
             return;
@@ -3984,11 +4097,28 @@ static void MKUpdate(SBIconView *self) {
             // 此刻容器 overlay 还拿不到 → 不要静默跳过（否则该运行 App 本次开文件夹
             // 漏建指示器，表现为「重复开文件夹时有些 App 没反应 / 那一瞬是空的」）。
             // 下一帧重试，overlay 就绪后自然建出。
+            // v2.0.66.138: 🔴 原实现无上限 + block 强持 self —— 图标已被移出窗口(关文件夹后的内部图标 /
+            //   编辑模式拖动中的图标)时 overlay 永远拿不到 → 每个 runloop 自排期一次 = 主线程空转 + 视图泄漏。
+            //   现: 不在窗口里就不等; 最多重试 12 帧(远超文件夹打开动画组装容器所需); block 弱引用。
+            if (!((UIView *)self).window) {
+                objc_setAssociatedObject(self, &kMKOverlayRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+            NSUInteger mkTries = [objc_getAssociatedObject(self, &kMKOverlayRetryKey) unsignedIntegerValue];
+            if (mkTries >= 12) {
+                objc_setAssociatedObject(self, &kMKOverlayRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+            objc_setAssociatedObject(self, &kMKOverlayRetryKey, @(mkTries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak SBIconView *mkWeakSelf = self;
             dispatch_async(dispatch_get_main_queue(), ^{
-                MKUpdate(self);
+                SBIconView *mkStrong = mkWeakSelf;
+                if (mkStrong) MKUpdate(mkStrong);
             });
             return;
         }
+        if (objc_getAssociatedObject(self, &kMKOverlayRetryKey))
+            objc_setAssociatedObject(self, &kMKOverlayRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect indicatorFrame = MKIndicatorFrameInOverlay(self, overlay, cfg);
         MKCacheGeoForBid(bundleID, self, overlay, cfg, YES);   // v2.0.66.103: 图标可见时刷新几何缓存(离屏页切模式即时重画用)
 
@@ -4391,10 +4521,14 @@ static void MKFadeOutLabelForBundleID(NSString *bid) {
                     if (ivBid && [ivBid isEqualToString:bid]) {
                         UIView *label = MKGetCachedLabel(iv);
                         // v2.0.66.126: 混搭模式 —— 仅该图标所属分区为替换模式才渐隐其名字;
-                        // 非替换分区(如主屏=角标/下划线)的名字交还系统, 不渐隐、保持可见。
+                        // 非替换分区(如主屏=角标/竖条)的名字交还系统, 不渐隐、保持可见。
                         if (label && MKHideNamesForView((UIView *)iv)) {
                             // v1.5.8: 250ms 渐隐动画（alpha 1→0）
                             fadeStarted = YES;
+                            // v2.0.66.138: 按位记账(只记真正要翻掉的位)
+                            MKAddLabelOwned(label, (label.hidden ? 0 : MKOwnHidden)
+                                                 | ((label.alpha > 0.01f || label.layer.opacity > 0.01f) ? MKOwnAlpha : 0));
+                            BOOL mkPrevH = sMKOurHide; sMKOurHide = YES;   // 动画 block 同步执行, 标记覆盖其中写入
                             [UIView animateWithDuration:0.25
                                                   delay:0
                                                 options:UIViewAnimationOptionAllowAnimatedContent
@@ -4402,12 +4536,17 @@ static void MKFadeOutLabelForBundleID(NSString *bid) {
                                 label.alpha = 0.0f;
                                 label.layer.opacity = 0.0f;
                             } completion:^(BOOL finished) {
-                                // 渐隐完成 → 确保完全隐藏 + 清除渐隐标记
-                                label.hidden = YES;
-                                label.opaque = NO;
-                                MKAssocLabelBid(label, bid);
                                 MKRemoveFadingLabel(bid);
+                                // v2.0.66.138: 🔴 completion 不再无条件藏名。250ms 内若 App 回到前台 / 退出,
+                                //   复显已经执行过(所有权已清) → 这里再 hidden=YES 就是「永久藏名」;
+                                //   label 若已被回收给别的图标, 藏的就是别人的名字。三项任一不符即放弃。
+                                if (!MKLabelOwned(label)) return;                       // 已被复显(或交还系统)
+                                if (!MKIsAppRunning(bid) || MKIsForeground(bid)) return; // 不再是「后台运行」
+                                NSString *curBid = MKLabelToBid(label);
+                                if (curBid.length && ![curBid isEqualToString:bid]) return; // 已被回收给别的图标
+                                MKHideLabelView(label, bid, MKHideOptOpaque | MKHideOptAssoc);
                             }];
+                            sMKOurHide = mkPrevH;
                         }
                     }
                 }
@@ -4451,16 +4590,13 @@ static void MKRestoreLabelForBundleID(NSString *bid) {
                         UIView *label = MKGetCachedLabel(iv);
                         // v2.0.66.126: 混搭模式 —— 仅该图标所属分区为替换模式才做恢复动画;
                         // 非替换分区名字本就可见, 无需我们动画恢复(交还系统)。
-                        if (label && MKHideNamesForView((UIView *)iv)) {
-                            // v1.5.8: 如果标签正在渐隐中，需要动画恢复
-                            // 否则直接恢复可见性
-                            [UIView animateWithDuration:0.15 animations:^{
-                                label.hidden = NO;
-                                label.alpha = 1.0f;
-                                label.layer.opacity = 1.0f;
-                                label.opaque = NO;   // v2.0.66.90 (B2): YES → NO(客观错误纠正)
-                                MKAssocLabelBid(label, nil);
-                            }];
+                        // v2.0.66.136: 只还我们藏的; 缩略图 / foreign 容器内的不还(原生无名)
+                        if (label && MKHideNamesForView((UIView *)iv) && MKLabelOwned(label)
+                            && !MKViewInFolderThumb(label) && MKForeignContainerCtx(label) == nil) {
+                            MKWriteOwnedRestore(label, YES);   // v2.0.66.138: 0.15s 淡回, 按位还 + hook 透传
+                            MKAssocLabelBid(label, nil);
+                        } else if (label && !MKLabelOwned(label)) {
+                            MKAssocLabelBid(label, nil);
                         }
                     }
                 }
@@ -4669,9 +4805,7 @@ static void MKMigrateLocationMode(void) {
                 BOOL isL = [current isKindOfClass:[UILabel class]] ||
                            (strstr(class_getName([current class]), "Label") != NULL);
                 if (isL && (current.hidden || current.alpha <= 0.01f)) {
-                    NSString *ourBid = objc_getAssociatedObject(current, &kMKLabelBidKey);
-                    BOOL ours = (ourBid.length != 0);
-                    if (!ours && sHiddenLabelToBid && [sHiddenLabelToBid objectForKey:(id)current]) ours = YES;
+                    BOOL ours = MKLabelOwned(current);   // v2.0.66.136: 只认所有权标记
                     if (ours) {
                         // stray 容器内的 label 不复显 —— 这些位置原生无名字, 复显 = 制造 bug。
                         // MKFixStrayNames() 恒真, 下一帧也会再擦一遍, 但这里先别添乱。
@@ -4689,10 +4823,8 @@ static void MKMigrateLocationMode(void) {
                         if (mkKeepHidden) {
                             objc_setAssociatedObject(current, &kMKLabelBidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         } else {
-                            current.hidden = NO;
-                            current.alpha = 1.0f;
-                            current.layer.opacity = 1.0f;
                             [current.layer removeAllAnimations];
+                            MKWriteOwnedRestore(current, NO);   // v2.0.66.138
                             objc_setAssociatedObject(current, &kMKLabelBidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         }
                     }
@@ -5209,11 +5341,8 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
                 // 是名字的主动持有者, 无条件写回是正确且必要的(判据失效时也能兜住)。
                 MKRestoreLabelIfOurs(label);
             } else {
-                label.hidden = NO;
-                label.alpha = 1.0f;
-                label.layer.opacity = 1.0f;
-                label.opaque = NO;   // v2.0.66.90 (B2): YES → NO(客观错误纠正; 本分支仅替换模式可达)
-                MKAssocLabelBid(label, nil);
+                // v2.0.66.136: 替换模式也只还我们藏的(离窗图标多为缩略图/回收中, 系统藏着的不碰)
+                MKRestoreLabelIfOurs(label);
             }
         }
         // 注意：保留 indicator（关联对象）+ kMKBidKey/kMKIconKey/kMKLabelKey 缓存
@@ -5584,8 +5713,30 @@ static void MKFadeInFolderIndicatorIfClosing(UIView *ind) {
 }
 
 
+// v2.0.66.139: 关文件夹【起始】即一次性藏掉所有文件夹内层 overlay(指示器的父层)。
+//   原先「关窗期藏文件夹内指示器」只靠 MKUpdate 里的逐帧不变量 —— 它要等内层图标恰好跑一次 MKUpdate
+//   才生效; 关闭动画开始时内层图标往往没有任何布局/状态变化 → 没人调 MKUpdate → overlay 照常可见,
+//   指示器跟着文件夹一路缩进缩略图, 到文件夹视图移出窗口才消失 = 用户看到的「闪一下再消失」(高概率)。
+//   现在不等 MKUpdate, 在 viewWillDisappear(动画开始前、截图前)直接把非主屏/非 Dock 容器的 overlay 瞬隐。
+//   复原不用管: 再开文件夹时 MKRefreshSubviews → MKUpdate 的逐帧不变量见 sFolderClosing=NO 会自动解除隐藏并淡入(原路径)。
+static void MKHideFolderOverlaysNow(void) {
+    if (!sContainerToOverlay) return;
+    for (UIView *cont in [[sContainerToOverlay keyEnumerator] allObjects]) {
+        if (!cont) continue;
+        const char *cn = class_getName([cont class]);
+        if (!cn || strcmp(cn, "SBIconScrollView") == 0 || strncmp(cn, "SBDock", 6) == 0) continue;   // 与逐帧不变量同一判据
+        UIView *ov = [sContainerToOverlay objectForKey:cont];
+        if (ov && (!ov.hidden || ov.alpha > 0.0f)) {
+            [ov.layer removeAllAnimations];
+            ov.hidden = YES;
+            ov.alpha  = 0.0f;
+        }
+    }
+}
+
 static void MKArmFolderCloseGuard(void) {
     sFolderClosing = YES;
+    @try { MKHideFolderOverlaysNow(); } @catch (NSException *e) {}   // v2.0.66.139: 两种模式都要(指示器在角标模式也会缩进缩略图)
         // v2.0.66.85: 角标模式 —— 本守卫的唯一工作(每 8ms 全窗口 BFS 强制藏名)整段被
         // MKHideNames() 门控, 在角标模式下 150 拍全是空转(1.2s 内 150 次全窗口视图树遍历)。
         // 但 sFolderClosing 标志本身仍被 overlay 逐帧不变量(关窗期隐藏文件夹内指示器)使用,
@@ -5978,10 +6129,13 @@ static BOOL MKIsSupportedOS(void) {
 // v1.6.76: 刷新所有文件夹图标（桌面/Dock）。
 // 遍历主屏 SBIconScrollView 与 Dock（SBDockIconListView/SBDockView）子视图，
 // 对文件夹图标类实例调 MKUpdate，使里面 App 运行态变化时文件夹图标的圆点及时刷新。
+static NSMutableSet<NSString*> *sSeenFolderKeys = nil;   // v2.0.66.138: 本轮 MKRefreshFolderIcons 见到的文件夹合成 key
 static NSInteger MKUpdateFolderIconsUnder(UIView *view, Class ivCls) {
     NSInteger count = 0;
     for (UIView *v in view.subviews) {
         if ([v isKindOfClass:ivCls] && MKIsFolderIcon((SBIconView *)v)) {
+            id fIcon = [(SBIconView *)v icon];
+            if (fIcon && sSeenFolderKeys) [sSeenFolderKeys addObject:[NSString stringWithFormat:@"__folder__%p", fIcon]];
             MKUpdate((SBIconView *)v);
             count++;
         } else {
@@ -5998,13 +6152,33 @@ static void MKRefreshFolderIcons(void) {
         sFolderContentGen++;
         Class ivCls = MKSBIconViewClass();
         NSInteger total = 0;
+        BOOL sawHome = NO;
+        sSeenFolderKeys = [NSMutableSet set];
         NSArray *wins = MKIconRootWindows();   // v2.0.66.96 (B): 同 MKRefreshAllIcons, 官方 windows 不全
         for (UIWindow *w in wins) {
             UIView *home = MKFindDescendantView(w, @"SBIconScrollView");
-            if (home) total += MKUpdateFolderIconsUnder(home, ivCls);
+            if (home) { sawHome = YES; total += MKUpdateFolderIconsUnder(home, ivCls); }
             UIView *dock = MKFindDescendantView(w, @"SBDockIconListView");
             if (!dock) dock = MKFindDescendantView(w, @"SBDockView");
             if (dock) total += MKUpdateFolderIconsUnder(dock, ivCls);
+        }
+        // v2.0.66.138: 清理已不存在的文件夹合成 key(__folder__%p)。
+        //   此前只有「同一个文件夹图标再跑一次 MKUpdate 且内部无运行 App」才会移除 —— 文件夹被拆掉
+        //   (拖出最后一个运行中 App)后它的图标视图不再更新 → 原位置留幽灵点; key 留在 sHiddenBids,
+        //   新文件夹若复用同一地址则名字被藏。只在确实找到主屏容器时清(锁屏等树不完整时不误删)。
+        NSSet *seen = sSeenFolderKeys;
+        sSeenFolderKeys = nil;
+        //   文件夹开/合动画期间桌面文件夹图标会被临时重父到别的容器(v1.6.92) → 此时不清, 免误删。
+        if (sawHome && !sFolderOpen && !sFolderClosing && sBidToIndicator) {
+            for (NSString *k in [[sBidToIndicator keyEnumerator] allObjects]) {
+                if (![k isKindOfClass:[NSString class]] || ![k hasPrefix:@"__folder__"] || [seen containsObject:k]) continue;
+                MKRemoveIndicatorForBid(k);
+                if (sHiddenBids) [sHiddenBids removeObject:k];
+                [sBidToMode removeObjectForKey:k];
+                [sBidToSection removeObjectForKey:k];
+                [sBidToBadgeR removeObjectForKey:k];
+                [sBidToReplaceR removeObjectForKey:k];
+            }
         }
         
     });
