@@ -34,17 +34,24 @@ static NSArray *MKAllPrefKeys(void) {
     static NSArray *keys = nil;
     if (!keys) keys = @[ @"enabled", @"shape", @"dotSize", @"barWidth", @"barHeight",
                          @"colorMode", @"color", @"customColor",
-                         @"folderIndicators", @"keepBetaDot", @"opacity",
+                         @"folderIndicators", @"keepBetaDot" /* v2.0.66.140 已移除, 留键供恢复默认清残留 */, @"opacity",
                          @"locationMode", @"locationModeHome", @"locationModeDock", @"locationModeFolder",
                          @"badgeCorner", @"badgeThickness",
                          @"badgeArcLength", @"badgeInset",
-                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap" ];
+                         // v2.0.66.137: 下划线模式已移除; 旧键仍留在清单里, 让「恢复默认」顺手清掉残留值。
+                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap",
+                         @"sidePosition", @"sideLengthRatio", @"sideThickness", @"sideGap" ];
     return keys;
 }
 
 // v2.0.66.122: 前向声明(定义在文件后部), 供上方 specifiers getter / 预览方法调用, 避免隐式声明(-Werror)。
 static NSInteger MKReadIntPref(NSString *key);
 static NSInteger MKEffectiveMode(void);
+// v2.0.66.135: 方案A 动态展开 —— 按当前模式过滤「模式专属参数组」。
+//   定义在文件后部(MKKeyDisabledForAnyMode 之后), 这里前置声明供 getter / reloadSpecifiers 调用。
+//   返回新的 NSMutableArray(不改入参) —— _specifiers ivar 类型是 NSMutableArray*, 返回值须同型(-Werror)。
+static NSMutableArray *MKFilterSpecifiersForMode(NSArray *specs);
+static void MKMigrateLegacyModes(void);
 
 // ── 2026 玻璃风格常量 ──
 static const CGFloat kHeroHeight = 150.0f;
@@ -78,6 +85,7 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
 
 - (NSArray *)specifiers {
     if (!_specifiers) {
+        MKMigrateLegacyModes();   // v2.0.66.137: 旧值 2(下划线) → 1(角标), 须在过滤/置灰读模式之前
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
         // v2.0.66.117: 规格重载(切换模式/恢复默认后 reloadSpecifiers)时清掉行高缓存,
         //   避免旧的 indexPath→78 落到结构变了的行上。
@@ -95,26 +103,12 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
                 [spec setProperty:[NSNumber numberWithFloat:78.0f] forKey:@"height"];
             }
         }
-        // v2.0.66.124: 非混搭(主模式!=3)时, 从数据源【原地】移除三个分区子选择器(按 key 属性匹配)。
-        //   表格数据源读的是 _specifiers ivar 本体 —— .122 只改 getter 返回值无效; .123 的「按 plist id 定位子选择器」
-        //   按 plist id 键查找实测落空(id 键未必映射进 specifier identifier), 移除循环空转。
-        //   故双保险: ①此处 getter 载入时改 _specifiers 本体; ②reloadSpecifiers 里按同一 key 口径再过滤一次
-        //   (reloadSpecifiers 会先 self.specifiers=nil 让 super 从 plist 还原全量, 须重新过滤才能隐藏)。
-        if (MKReadIntPref(@"locationMode") != 3) {
-            NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[_specifiers count]];
-            for (id obj in _specifiers) {
-                if ([obj isKindOfClass:[PSSpecifier class]]) {
-                    NSString *k = [(PSSpecifier *)obj propertyForKey:@"key"];
-                    if (k && ([k isEqualToString:@"locationModeHome"]
-                           || [k isEqualToString:@"locationModeDock"]
-                           || [k isEqualToString:@"locationModeFolder"])) {
-                        continue;
-                    }
-                }
-                [kept addObject:obj];
-            }
-            _specifiers = kept;
-        }
+        // v2.0.66.135 (方案A): 按当前模式原地过滤 —— 隐藏【模式专属参数组】+【非混搭的三分区子选择器】。
+        //   表格数据源读的是 _specifiers ivar 本体 —— .122 只改 getter 返回值无效; .123 的「按 plist id 定位」
+        //   实测落空(plist id 键未必映射进 specifier identifier)。故双保险:
+        //   ①此处 getter 载入时改 _specifiers 本体; ②reloadSpecifiers 里按【同一函数】再过滤一次
+        //   (reloadSpecifiers 会先 self.specifiers=nil 让 super 从 plist 还原全量, 须重新过滤)。
+        _specifiers = MKFilterSpecifiersForMode(_specifiers);
     }
     return _specifiers;
 }
@@ -130,22 +124,8 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
     // 否则切回混搭时子选择器不会回来。
     self.specifiers = nil;
     [super reloadSpecifiers];
-    // 非混搭(主模式!=3)时, 从数据源【原地】移除三个分区子选择器(按 key 属性匹配, 与 getter 同法)。
-    if (MKReadIntPref(@"locationMode") != 3) {
-        NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[_specifiers count]];
-        for (id obj in _specifiers) {
-            if ([obj isKindOfClass:[PSSpecifier class]]) {
-                NSString *k = [(PSSpecifier *)obj propertyForKey:@"key"];
-                if (k && ([k isEqualToString:@"locationModeHome"]
-                       || [k isEqualToString:@"locationModeDock"]
-                       || [k isEqualToString:@"locationModeFolder"])) {
-                    continue;
-                }
-            }
-            [kept addObject:obj];
-        }
-        _specifiers = kept;
-    }
+    // v2.0.66.135 (方案A): 与 getter【同口径】的统一过滤(模式专属组 + 三分区子选择器)。
+    _specifiers = MKFilterSpecifiersForMode(_specifiers);
 }
 
 // v2.0.66.117: 逐行行高 —— 只把滑块行抬到 78pt, 其余行保持系统默认。
@@ -321,24 +301,26 @@ static UIColor *MKColorFromHex(NSString *hex) {
         [self updateBadgePreview];
         return;
     }
-    // v2.0.66.114: 底沿下划线 —— 名称保留(不藏), 指示器复用 previewIndicator 画在图标底沿下方。
-    //   与 drawRect 同构: 宽 = 图标宽 × ratio, 粗 = thickness, y = 图标底沿 + gap;
-    //   粗细 <3 画直角(与 drawRect 的分支判据一致), >=3 画 pill 圆角。
-    if (locMode == 2) {
+    // v2.0.66.133: 侧边竖条 —— 与 drawRect 同构: 长 = 图标高 × ratio, 粗 = thickness,
+    //   左右由 sidePosition。名称保留(不藏)。预览图标固定 52pt, 与桌面 60pt 不同,
+    //   gap 不乘 scale。
+    if (locMode == 4) {
         self.previewIndicator.hidden = NO;
         self.previewName.hidden      = NO;
         self.previewBadge.hidden     = YES;
-        CGFloat ratio = [[self readValueForKey:@"underlineWidthRatio" default:@55 expectedClass:[NSNumber class]] floatValue];
+        CGFloat ratio = [[self readValueForKey:@"sideLengthRatio" default:@45 expectedClass:[NSNumber class]] floatValue];
         if (ratio < 30.0f) ratio = 30.0f; else if (ratio > 90.0f) ratio = 90.0f;
-        CGFloat th    = [[self readValueForKey:@"underlineThickness" default:@2  expectedClass:[NSNumber class]] floatValue];
+        CGFloat th = [[self readValueForKey:@"sideThickness" default:@3 expectedClass:[NSNumber class]] floatValue];
         if (th < 1.0f) th = 1.0f; else if (th > 4.0f) th = 4.0f;
-        CGFloat gap   = [[self readValueForKey:@"underlineGap" default:@1 expectedClass:[NSNumber class]] floatValue];
+        CGFloat gap = [[self readValueForKey:@"sideGap" default:@1 expectedClass:[NSNumber class]] floatValue];
         if (gap < 0.0f) gap = 0.0f; else if (gap > 4.0f) gap = 4.0f;
-        CGFloat iconW = self.previewIcon.frame.size.width;
-        CGFloat uy = CGRectGetMaxY(self.previewIcon.frame) + gap;
-        CGFloat ux = CGRectGetMidX(self.previewIcon.frame) - (iconW * ratio / 100.0f) / 2.0f;
-        self.previewIndicator.frame = CGRectMake(ux, uy, iconW * ratio / 100.0f, th);
-        self.previewIndicator.layer.cornerRadius = (th < 3.0f) ? 0.0f : th / 2.0f;
+        BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+        CGRect ic = self.previewIcon.frame;
+        CGFloat sl = ic.size.height * ratio / 100.0f;
+        CGFloat sx = left ? (CGRectGetMinX(ic) - gap - th) : (CGRectGetMaxX(ic) + gap);
+        self.previewIndicator.frame = CGRectMake(sx, CGRectGetMidY(ic) - sl/2.0f, th, sl);
+        // v2.0.66.135: 恒圆角 —— 与 drawRect 的 Side 分支同构(去掉 <3 直角分支)。
+        self.previewIndicator.layer.cornerRadius = th / 2.0f;
         return;
     }
     self.previewIndicator.hidden = NO;
@@ -517,6 +499,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
             self.previewCaption.text = (mode == 1)
                 ? [NSString stringWithFormat:@"%@角 · 主色调近似", cn]
                 : [NSString stringWithFormat:@"%@角 · 名称保留", cn];
+        } else if (locMode == 4) {
+            BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+            self.previewTitle.text   = @"实时预览 · 侧边竖条";
+            self.previewCaption.text = [NSString stringWithFormat:@"%@侧 · 名称保留", left ? @"左" : @"右"];
         } else if (mode == 1) {
             self.previewTitle.text   = @"实时预览 · 主色调";
             self.previewCaption.text = @"主色调模式下为近似预览";
@@ -621,48 +607,44 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
 #pragma mark - 按 locationMode 置灰无关控件 (v2.0.66.86)
 
 // 当前显示位置模式下，哪些偏好项是【无作用】的 → 置灰 + 禁交互。
-//   locationMode: 0 = 替换名称(MKLocationReplace)  1 = 角标(MKLocationBadge)  2 = 底沿下划线(MKLocationUnderline)
+//   locationMode: 0 = 替换名称(MKLocationReplace)  1 = 角标(MKLocationBadge)  3 = 混搭  4 = 侧边竖条
+//   (2 = 原底沿下划线, v2.0.66.137 移除, 由 MKMigrateLegacyModes 迁移为 1)
 //
 // 角标模式无关项:
 //   shape/dotSize/barWidth/barHeight —— 角标只画弧线, 形状与点/横条尺寸全不读取。
-//   keepBetaDot                     —— 角标模式不藏名, 小黄点整套 machinery 已交还系统 (Tweak 侧门控)。
 //   folderIndicators                —— 角标模式下文件夹指示器【强制生效】, 开关已被 Tweak 侧忽略。
 // 替换名称模式无关项:
 //   badgeCorner/badgeThickness/badgeInset/badgeArcLength —— 角标专属几何参数。
 //
-// ⚠️ 不置灰 enabled/colorMode/color/customColor/opacity/locationMode/locationModeHome/locationModeDock/locationModeFolder: 三模式共用 (下划线模式已含替换模式专属参数)。
+// ⚠️ 不置灰 enabled/colorMode/color/customColor/opacity/locationMode/locationModeHome/locationModeDock/locationModeFolder: 各模式共用。
 static BOOL MKKeyDisabledForMode(NSString *key, NSInteger mode) {
     if (!key.length) return NO;
     if (mode == 1) { // 角标模式
         static NSSet *badgeOff = nil;
         if (!badgeOff) badgeOff = [NSSet setWithArray:@[ @"shape", @"dotSize", @"barWidth",
-                                                        @"barHeight", @"keepBetaDot",
+                                                        @"barHeight",
                                                         @"folderIndicators",
-                                                        @"underlineWidthRatio",
-                                                        @"underlineThickness",
-                                                        @"underlineGap" ]];
+                                                        @"sidePosition", @"sideLengthRatio",
+                                                        @"sideThickness", @"sideGap" ]];
         return [badgeOff containsObject:key];
     }
-    // v2.0.66.114: 底沿下划线模式 —— 专属参数是 underline*; 角标 + 替换模式专属参数都用不到。
-    //   注: 三种模式都【不藏名】, 故与角标共用「不置灰」名单(enabled/colorMode/color/
-    //   customColor/opacity/locationMode)。⚠️ 2026-10-06 修正: 之前漏掉替换模式专属参数
-    //   → 下划线模式下替换模式的开关仍亮着; 现补 shape/dotSize/barWidth/barHeight/keepBetaDot/
-    //   folderIndicators, 与角标模式(mode 1)一致地整组置灰。
-    if (mode == 2) { // 底沿下划线
-        static NSSet *underlineOff = nil;
-        if (!underlineOff) underlineOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
-                                                                @"badgeInset", @"badgeArcLength",
-                                                                @"shape", @"dotSize", @"barWidth",
-                                                                @"barHeight", @"keepBetaDot",
-                                                                @"folderIndicators" ]];
-        return [underlineOff containsObject:key];
+    // v2.0.66.133: 侧边竖条(4) —— 专属参数是 side*; 与角标/替换的专属参数全用不到。
+    //   同样不藏名 → 与角标共用「shape/dotSize/.../folderIndicators 置灰」名单。
+    if (mode == 4) {
+        static NSSet *sideOff = nil;
+        if (!sideOff) sideOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
+                                                       @"badgeInset", @"badgeArcLength",
+                                                       @"shape", @"dotSize", @"barWidth",
+                                                       @"barHeight",
+                                                       @"folderIndicators" ]];
+        return [sideOff containsObject:key];
     }
+    // 默认 = 替换名称(0): 角标 + 侧边专属参数全置灰。
     static NSSet *replaceOff = nil;
     if (!replaceOff) replaceOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
                                                          @"badgeInset", @"badgeArcLength",
-                                                         @"underlineWidthRatio",
-                                                         @"underlineThickness",
-                                                         @"underlineGap" ]];
+                                                         @"sidePosition", @"sideLengthRatio",
+                                                         @"sideThickness", @"sideGap" ]];
     return [replaceOff containsObject:key];
 }
 
@@ -679,6 +661,27 @@ static NSInteger MKReadIntPref(NSString *key) {
         if ([obj isKindOfClass:[NSNumber class]]) return [obj integerValue];
     }
     return 0;
+}
+// v2.0.66.137: 底沿下划线(2)已移除 —— 把旧配置里的 2 一次性改写为 1(角标, 同为名称保留类),
+//   与 Tweak 侧 MKConfig 的读取迁移同口径。写回后广播 reload, 让 SpringBoard 立即同步。
+static void MKMigrateLegacyModes(void) {
+    BOOL changed = NO;
+    for (NSString *k in @[ @"locationMode", @"locationModeHome", @"locationModeDock", @"locationModeFolder" ]) {
+        CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, (__bridge CFStringRef)kPrefsDomain);
+        if (!v) continue;
+        id obj = (__bridge_transfer id)v;
+        if ([obj isKindOfClass:[NSNumber class]] && [obj integerValue] == 2) {
+            CFPreferencesSetValue((__bridge CFStringRef)k, (__bridge CFPropertyListRef)@1,
+                                  (__bridge CFStringRef)kPrefsDomain,
+                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            changed = YES;
+        }
+    }
+    if (changed) {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsDomain);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             (__bridge CFStringRef)kReloadNotification, NULL, NULL, TRUE);
+    }
 }
 // v2.0.66.122: 预览/读取用的「当前生效主模式」。非混搭 → 主模式; 混搭 → 主屏子键(预览单图标反映主屏)。
 static NSInteger MKEffectiveMode(void) {
@@ -697,6 +700,71 @@ static BOOL MKKeyDisabledForAnyMode(NSString *key) {
     return MKKeyDisabledForMode(key, home)
         && MKKeyDisabledForMode(key, dock)
         && MKKeyDisabledForMode(key, folder);
+}
+
+// ── v2.0.66.135 方案A: 模式专属参数组动态显示 ──────────────────────────
+//  group cell 的 label(与 Root.plist 逐字一致) → 专属模式值。
+//  0=替换名称 / 1=角标 / 4=侧边竖条。
+//  v2.0.66.137: 替换专属原「形状/圆点大小/横条尺寸/文件夹图标」4 组合并为一组「替换名称设置」。
+static NSInteger MKModeForGroupLabel(NSString *label) {
+    if (!label.length) return -1;
+    if ([label isEqualToString:@"替换名称设置"]) return 0;
+    if ([label isEqualToString:@"角标设置"]) return 1;
+    if ([label isEqualToString:@"侧边竖条设置"]) return 4;
+    return -1;   // 非模式专属组(通用/颜色/位置模式等), 恒显示
+}
+
+// 某模式的专属组当前是否该显示。非混搭 → 主模式匹配; 混搭 → 三分区并集(任一分区用到即显示),
+//  与 MKKeyDisabledForAnyMode 的并集哲学一致(否则混搭下角标分区的参数全被隐藏, 用户调不了)。
+static BOOL MKModeGroupVisible(NSInteger groupMode) {
+    if (groupMode < 0) return YES;
+    NSInteger master = MKReadIntPref(@"locationMode");
+    if (master != 3) return (master == groupMode);
+    NSInteger home   = MKReadIntPref(@"locationModeHome");
+    NSInteger dock   = MKReadIntPref(@"locationModeDock");
+    NSInteger folder = MKReadIntPref(@"locationModeFolder");
+    return (home == groupMode || dock == groupMode || folder == groupMode);
+}
+
+// 过滤出新的数组: ①模式专属组(组头+其下所有行)按当前模式显隐; ②非混搭时移除三分区子选择器。
+//  ⚠️ 直接重建数组(不用逐个删行的私有方法), 避免与 reloadSpecifiers 的整表重载时序打架(.122/.124 铁律)。
+//  ⚠️ 不改入参、返回新数组 —— loadSpecifiersFromPlistName 的返回类型不保证可变。
+static NSMutableArray *MKFilterSpecifiersForMode(NSArray *specs) {
+    if (!specs) return [NSMutableArray array];
+    BOOL masterMixed = (MKReadIntPref(@"locationMode") == 3);
+    BOOL shapeBar = (MKReadIntPref(@"shape") == 1);   // v2.0.66.137: 圆点只显示直径, 横条只显示宽/高
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[specs count]];
+    BOOL inModeGroup = NO;      // 当前行是否落在某个「模式专属组」内
+    BOOL groupVisible = YES;    // 该组当前是否该显示
+    for (id obj in specs) {
+        if (![obj isKindOfClass:[PSSpecifier class]]) { [kept addObject:obj]; continue; }
+        PSSpecifier *spec = (PSSpecifier *)obj;
+        NSString *cell = [spec propertyForKey:@"cell"] ?: @"";
+        if ([cell isEqualToString:@"PSGroupCell"]) {
+            // 新组开始 —— 判定该组是否模式专属、是否显示
+            NSInteger gm = MKModeForGroupLabel([spec propertyForKey:@"label"]);
+            inModeGroup = (gm >= 0);
+            groupVisible = MKModeGroupVisible(gm);
+            if (!groupVisible) continue;   // 整组隐藏: 组头不要
+            [kept addObject:obj];
+            continue;
+        }
+        // 普通行: 落在隐藏的模式专属组内 → 丢弃
+        if (inModeGroup && !groupVisible) continue;
+        // 三分区子选择器: 非混搭时隐藏(沿用 .124 口径, 现与模式组过滤合并到一处)
+        NSString *k = [spec propertyForKey:@"key"];
+        if (!masterMixed && k && ([k isEqualToString:@"locationModeHome"]
+                               || [k isEqualToString:@"locationModeDock"]
+                               || [k isEqualToString:@"locationModeFolder"])) {
+            continue;
+        }
+        if (k && ((shapeBar && [k isEqualToString:@"dotSize"])
+               || (!shapeBar && ([k isEqualToString:@"barWidth"] || [k isEqualToString:@"barHeight"])))) {
+            continue;
+        }
+        [kept addObject:obj];
+    }
+    return kept;
 }
 
 // 对一个 cell 施加/解除「灰化」。
@@ -1053,7 +1121,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)mkResetDefaults:(PSSpecifier *)specifier {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"恢复默认设置"
-                         message:@"将把本插件的全部选项恢复为出厂默认值（形状、颜色、尺寸、位置模式、角标参数等）。此操作不可撤销。"
+                         message:@"将把本插件的全部选项恢复为出厂默认值（位置模式、形状、尺寸、颜色、角标与竖条参数等）。此操作不可撤销。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消"
                                           style:UIAlertActionStyleCancel
@@ -1123,7 +1191,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 
     // v2.0.66.86: 切换「显示位置」模式 → 整表重载, 让 willDisplayCell: 重新按新模式
     //   计算灰化状态 (仅 reloadSpecifier 只刷本行, 其他行的灰/亮不会跟着变)。
-    if ([key isEqualToString:@"locationMode"] || [key isEqualToString:@"locationModeHome"]
+    if ([key isEqualToString:@"shape"] || [key isEqualToString:@"locationMode"] || [key isEqualToString:@"locationModeHome"]
         || [key isEqualToString:@"locationModeDock"] || [key isEqualToString:@"locationModeFolder"]) {
         @try { [self reloadSpecifiers]; } @catch (NSException *e) {}
     }
