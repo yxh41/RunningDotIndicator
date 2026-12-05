@@ -4,19 +4,17 @@
 <dict>
 	<key>items</key>
 	<array>
-
-		<!-- ===== 顶部说明 ===== -->
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>RunningDotIndicator 2.0.66.132</string>
 			<key>footerText</key>
-			<string>为运行中的 App 图标添加指示器。App 运行时自动替换图标下方的名称文字，退出后恢复原名称。支持系统：iOS 16.x（roothide / rootless）；iOS 15 及更低不挂钩。</string>
+			<string>为运行中的 App 图标添加指示器。支持系统：iOS 16.x（roothide / rootless）；iOS 15 及更低不挂钩。</string>
+			<key>label</key>
+			<string>RunningDotIndicator 2.0.66.147</string>
 		</dict>
-
-		<!-- ===== 总开关 ===== -->
 		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
@@ -27,35 +25,158 @@
 			<string>enabled</string>
 			<key>label</key>
 			<string>启用</string>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
 		</dict>
-
-		<!-- ===== 形状 ===== -->
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>形状</string>
 			<key>footerText</key>
-			<string>圆点：经典圆形指示器。横条：圆角矩形(pill)条形指示器。指示器会替换 App 图标下方的名称文字。</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
+			<string>替换名称：指示器替换 App 图标下方的名称文字。角标 / 侧边竖条：指示器画在图标边上，名称保留。混搭模式：主屏 App / Dock / 文件夹可分别选择不同模式。下方只显示当前模式用得到的设置。</string>
 			<key>label</key>
-			<string>指示器形状</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>shape</string>
-			<key>default</key>
-			<integer>0</integer>
+			<string>位置模式</string>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>locationMode</string>
+			<key>label</key>
+			<string>位置模式</string>
+			<key>validTitles</key>
+			<array>
+				<string>替换名称</string>
+				<string>角标模式</string>
+				<string>侧边竖条</string>
+				<string>混搭模式</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>4</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>id</key>
+			<string>locationModeHome</string>
+			<key>key</key>
+			<string>locationModeHome</string>
+			<key>label</key>
+			<string>主屏 App 位置模式</string>
+			<key>validTitles</key>
+			<array>
+				<string>替换名称</string>
+				<string>角标模式</string>
+				<string>侧边竖条</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>4</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>id</key>
+			<string>locationModeDock</string>
+			<key>key</key>
+			<string>locationModeDock</string>
+			<key>label</key>
+			<string>Dock 位置模式</string>
+			<key>validTitles</key>
+			<array>
+				<string>替换名称</string>
+				<string>角标模式</string>
+				<string>侧边竖条</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>4</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>id</key>
+			<string>locationModeFolder</string>
+			<key>key</key>
+			<string>locationModeFolder</string>
+			<key>label</key>
+			<string>文件夹位置模式</string>
+			<key>validTitles</key>
+			<array>
+				<string>替换名称</string>
+				<string>角标模式</string>
+				<string>侧边竖条</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>4</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>圆点：经典圆形指示器。横条：圆角矩形(pill)条形指示器。文件夹图标：里面任意 App 在后台运行时，文件夹图标显示 1 个指示器（取文件夹内位置最靠前、正在运行的 App 的主色）；里面的 App 仍各自显示。</string>
+			<key>label</key>
+			<string>替换名称设置</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>shape</string>
+			<key>label</key>
+			<string>指示器形状</string>
 			<key>validTitles</key>
 			<array>
 				<string>圆点</string>
@@ -67,123 +188,319 @@
 				<integer>1</integer>
 			</array>
 		</dict>
-
-		<!-- ===== 圆点大小 ===== -->
 		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>圆点大小</string>
-		</dict>
-
-		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
 			<key>cell</key>
 			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>圆点直径</string>
+			<key>default</key>
+			<real>6.0</real>
 			<key>defaults</key>
 			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>dotSize</string>
-			<key>default</key>
-			<real>6</real>
-			<key>min</key>
-			<real>3</real>
-			<key>max</key>
-			<real>12</real>
 			<key>isSegmented</key>
 			<true/>
+			<key>key</key>
+			<string>dotSize</string>
+			<key>label</key>
+			<string>圆点直径</string>
+			<key>max</key>
+			<real>12.0</real>
+			<key>min</key>
+			<real>3.0</real>
 			<key>segmentCount</key>
 			<integer>9</integer>
 			<key>showValue</key>
 			<true/>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<!-- ===== 横条尺寸 ===== -->
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>横条尺寸</string>
-		</dict>
-
-		<dict>
 			<key>cell</key>
 			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>横条宽度</string>
+			<key>default</key>
+			<real>24.0</real>
 			<key>defaults</key>
 			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>barWidth</string>
-			<key>default</key>
-			<real>24</real>
-			<key>min</key>
-			<real>12</real>
-			<key>max</key>
-			<real>48</real>
 			<key>isSegmented</key>
 			<true/>
+			<key>key</key>
+			<string>barWidth</string>
+			<key>label</key>
+			<string>横条宽度</string>
+			<key>max</key>
+			<real>48.0</real>
+			<key>min</key>
+			<real>12.0</real>
 			<key>segmentCount</key>
 			<integer>12</integer>
 			<key>showValue</key>
 			<true/>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<dict>
 			<key>cell</key>
 			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>横条高度</string>
+			<key>default</key>
+			<real>4.0</real>
 			<key>defaults</key>
 			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>barHeight</string>
-			<key>default</key>
-			<real>4</real>
-			<key>min</key>
-			<real>2</real>
-			<key>max</key>
-			<real>8</real>
 			<key>isSegmented</key>
 			<true/>
+			<key>key</key>
+			<string>barHeight</string>
+			<key>label</key>
+			<string>横条高度</string>
+			<key>max</key>
+			<real>8.0</real>
+			<key>min</key>
+			<real>2.0</real>
 			<key>segmentCount</key>
 			<integer>6</integer>
 			<key>showValue</key>
 			<true/>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<!-- ===== 颜色模式 ===== -->
-		<dict>
 			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>颜色模式</string>
-			<key>footerText</key>
-			<string>固定颜色：使用下方选择的预设/自定义颜色。图标主色调：自动从 App 图标提取占比最高的主色作为指示器颜色。</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>颜色模式</string>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
 			<key>defaults</key>
 			<string>com.mk.runningdotindicatorprefs</string>
 			<key>key</key>
-			<string>colorMode</string>
-			<key>default</key>
-			<integer>0</integer>
+			<string>folderIndicators</string>
+			<key>label</key>
+			<string>文件夹图标显示指示器</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>以下选项仅在「角标模式」下生效。距离：0=内贴图标边角，数值越大越向外远离图标。长度：弧线占图标圆角的比例，沿两端等量缩短，曲率不变仍贴合圆角。粗细支持小数。</string>
+			<key>label</key>
+			<string>角标设置</string>
+		</dict>
+		<dict>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>badgeCorner</string>
+			<key>label</key>
+			<string>角标角落</string>
+			<key>validTitles</key>
+			<array>
+				<string>左上</string>
+				<string>右上</string>
+				<string>左下</string>
+				<string>右下</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>4.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>badgeThickness</string>
+			<key>label</key>
+			<string>角标粗细</string>
+			<key>max</key>
+			<real>6.0</real>
+			<key>min</key>
+			<real>1.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>90.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>badgeArcLength</string>
+			<key>label</key>
+			<string>角标弧线长度 %</string>
+			<key>max</key>
+			<real>100.0</real>
+			<key>min</key>
+			<real>60.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>badgeInset</string>
+			<key>label</key>
+			<string>角标与图标距离</string>
+			<key>max</key>
+			<real>12.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>竖条画在图标侧沿中部，名称保持可见。长度按图标高度比例缩放。左右位置对所有分区统一生效。</string>
+			<key>label</key>
+			<string>侧边竖条设置</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>sidePosition</string>
+			<key>label</key>
+			<string>竖条位置</string>
+			<key>validTitles</key>
+			<array>
+				<string>右侧</string>
+				<string>左侧</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>45.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>sideLengthRatio</string>
+			<key>label</key>
+			<string>竖条长度 %</string>
+			<key>max</key>
+			<real>90.0</real>
+			<key>min</key>
+			<real>30.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>3.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>sideThickness</string>
+			<key>label</key>
+			<string>竖条粗细</string>
+			<key>max</key>
+			<real>4.0</real>
+			<key>min</key>
+			<real>1.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isContinuous</key>
+			<true/>
+			<key>key</key>
+			<string>sideGap</string>
+			<key>label</key>
+			<string>与图标距离</string>
+			<key>max</key>
+			<real>4.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>固定颜色：使用下方的预设颜色，填写了自定义十六进制颜色时以自定义为准。图标主色调：自动取 App 图标占比最高的颜色。</string>
+			<key>label</key>
+			<string>颜色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>colorMode</string>
+			<key>label</key>
+			<string>颜色模式</string>
 			<key>validTitles</key>
 			<array>
 				<string>固定颜色</string>
@@ -195,32 +512,21 @@
 				<integer>1</integer>
 			</array>
 		</dict>
-
-		<!-- ===== 颜色 ===== -->
 		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>颜色</string>
-			<key>footerText</key>
-			<string>从预设中选择，或在下方输入自定义十六进制颜色。自定义颜色优先。</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>预设颜色</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>color</string>
-			<key>default</key>
-			<string>#34C759</string>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>#34C759</string>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>color</string>
+			<key>label</key>
+			<string>预设颜色</string>
 			<key>validTitles</key>
 			<array>
 				<string>绿色</string>
@@ -254,471 +560,81 @@
 				<string>#000000</string>
 			</array>
 		</dict>
-
-		<!-- ===== 自定义颜色 ===== -->
 		<dict>
-			<key>cell</key>
-			<string>PSEditTextCell</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>customColor</string>
-			<key>default</key>
-			<string></string>
-			<key>placeholder</key>
-			<string>如 #FF6B00 或 FF6B00</string>
-			<key>label</key>
-			<string>自定义颜色</string>
 			<key>PostNotification</key>
 			<string>com.mk.runningdotindicator.reload</string>
-			<key>keyboardType</key>
-			<string>Alphabet</string>
 			<key>autoCapitalization</key>
 			<string>None</string>
 			<key>autoCorrection</key>
 			<string>No</string>
-		</dict>
-
-		<!-- ===== 文件夹指示器 ===== -->
-	<dict>
-		<key>cell</key>
-		<string>PSGroupCell</string>
-		<key>label</key>
-		<string>文件夹图标</string>
-		<key>footerText</key>
-		<string>控制桌面/Dock 上的文件夹图标是否显示指示器：里面任意 App 在后台运行时，文件夹图标显示 1 个指示器（代表 App 固定为文件夹内位置最靠前、且正在运行的 App，取它的主色；固定颜色模式下用全局固定色）。里面运行的 App 各自仍显示自己的指示器（主功能不变）。</string>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSSwitchCell</string>
-		<key>default</key>
-		<true/>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>folderIndicators</string>
-		<key>label</key>
-		<string>文件夹图标显示指示器</string>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSSwitchCell</string>
-		<key>default</key>
-		<true/>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>keepBetaDot</string>
-		<key>label</key>
-		<string>保留小黄点</string>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-	</dict>
-
-	<!-- ===== 不透明度 ===== -->
-		<dict>
 			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>不透明度</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>不透明度</string>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
 			<key>defaults</key>
 			<string>com.mk.runningdotindicatorprefs</string>
 			<key>key</key>
-			<string>opacity</string>
+			<string>customColor</string>
+			<key>keyboardType</key>
+			<string>Alphabet</string>
+			<key>label</key>
+			<string>自定义颜色</string>
+			<key>placeholder</key>
+			<string>如 #FF6B00 或 FF6B00</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.mk.runningdotindicator.reload</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
 			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.mk.runningdotindicatorprefs</string>
+			<key>isSegmented</key>
+			<true/>
+			<key>key</key>
+			<string>opacity</string>
+			<key>label</key>
+			<string>不透明度</string>
+			<key>max</key>
 			<real>1.0</real>
 			<key>min</key>
 			<real>0.1</real>
-			<key>max</key>
-			<real>1.0</real>
-			<key>isSegmented</key>
-			<true/>
 			<key>segmentCount</key>
 			<integer>10</integer>
 			<key>showValue</key>
 			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
 		</dict>
-
-	<!-- ===== 说明 ===== -->
-	<dict>
-		<key>cell</key>
-		<string>PSGroupCell</string>
-		<key>label</key>
-		<string>说明</string>
-	<key>footerText</key>
-	<string>修改后即时生效，无需注销或重启。</string>
-	</dict>
-
-	<!-- ===== 位置模式 (v2.0.66.132) ===== -->
-	<dict>
-		<key>cell</key>
-		<string>PSGroupCell</string>
-		<key>label</key>
-		<string>位置模式</string>
-		<key>footerText</key>
-		<string>指示器在 App 图标上的位置。可选：替换名称 / 角标模式 / 底沿下划线 / 混搭模式。选中「混搭模式」后，可分别为「主屏 App / Dock / 文件夹」设置不同的位置模式，三者可任意混搭（例如主屏替换名称、Dock 角标、文件夹下划线）。未选中混搭模式时，三个区域共用同一位置模式，与旧版一致。修改后立即生效。</string>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSLinkListCell</string>
-		<key>detail</key>
-		<string>PSListItemsController</string>
-		<key>label</key>
-		<string>位置模式</string>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>locationMode</string>
-		<key>default</key>
-		<integer>0</integer>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-		<key>validTitles</key>
-		<array>
-			<string>替换名称</string>
-			<string>角标模式</string>
-			<string>底沿下划线</string>
-			<string>混搭模式</string>
-		</array>
-		<key>validValues</key>
-		<array>
-			<integer>0</integer>
-			<integer>1</integer>
-			<integer>2</integer>
-			<integer>3</integer>
-		</array>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSLinkListCell</string>
-		<key>detail</key>
-		<string>PSListItemsController</string>
-		<key>label</key>
-		<string>主屏 App 位置模式</string>
-		<key>id</key>
-		<string>locationModeHome</string>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>locationModeHome</string>
-		<key>default</key>
-		<integer>0</integer>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-		<key>validTitles</key>
-		<array>
-			<string>替换名称</string>
-			<string>角标模式</string>
-			<string>底沿下划线</string>
-		</array>
-		<key>validValues</key>
-		<array>
-			<integer>0</integer>
-			<integer>1</integer>
-			<integer>2</integer>
-		</array>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSLinkListCell</string>
-		<key>detail</key>
-		<string>PSListItemsController</string>
-		<key>label</key>
-		<string>Dock 位置模式</string>
-		<key>id</key>
-		<string>locationModeDock</string>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>locationModeDock</string>
-		<key>default</key>
-		<integer>0</integer>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-		<key>validTitles</key>
-		<array>
-			<string>替换名称</string>
-			<string>角标模式</string>
-			<string>底沿下划线</string>
-		</array>
-		<key>validValues</key>
-		<array>
-			<integer>0</integer>
-			<integer>1</integer>
-			<integer>2</integer>
-		</array>
-	</dict>
-
-	<dict>
-		<key>cell</key>
-		<string>PSLinkListCell</string>
-		<key>detail</key>
-		<string>PSListItemsController</string>
-		<key>label</key>
-		<string>文件夹位置模式</string>
-		<key>id</key>
-		<string>locationModeFolder</string>
-		<key>defaults</key>
-		<string>com.mk.runningdotindicatorprefs</string>
-		<key>key</key>
-		<string>locationModeFolder</string>
-		<key>default</key>
-		<integer>0</integer>
-		<key>PostNotification</key>
-		<string>com.mk.runningdotindicator.reload</string>
-		<key>validTitles</key>
-		<array>
-			<string>替换名称</string>
-			<string>角标模式</string>
-			<string>底沿下划线</string>
-		</array>
-		<key>validValues</key>
-		<array>
-			<integer>0</integer>
-			<integer>1</integer>
-			<integer>2</integer>
-		</array>
-	</dict>
-
-		<!-- ===== 角标设置 ===== -->
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>角标设置</string>
 			<key>footerText</key>
-			<string>以下选项仅在「角标模式」下生效。距离：0=内贴图标边角，数值越大越向外远离图标。长度：弧线占图标圆角的比例，沿两端等量缩短，曲率不变仍贴合圆角。粗细支持小数。</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>角标角落</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>badgeCorner</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-			<key>validTitles</key>
-			<array>
-				<string>左上</string>
-				<string>右上</string>
-				<string>左下</string>
-				<string>右下</string>
-			</array>
-			<key>validValues</key>
-			<array>
-				<integer>0</integer>
-				<integer>1</integer>
-				<integer>2</integer>
-				<integer>3</integer>
-			</array>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>角标粗细</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>badgeThickness</string>
-			<key>default</key>
-			<real>4</real>
-			<key>min</key>
-			<real>1</real>
-			<key>max</key>
-			<real>6</real>
-			<key>showValue</key>
-			<true/>
-			<key>isContinuous</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>角标弧线长度 %</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>badgeArcLength</string>
-			<key>default</key>
-			<real>90</real>
-			<key>min</key>
-			<real>60</real>
-			<key>max</key>
-			<real>100</real>
-			<key>isContinuous</key>
-			<true/>
-			<key>showValue</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>角标与图标距离</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>badgeInset</string>
-			<key>default</key>
-			<real>0</real>
-			<key>min</key>
-			<real>0</real>
-			<key>max</key>
-			<real>12</real>
-			<key>isContinuous</key>
-			<true/>
-			<key>showValue</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<!-- ===== 下划线设置 (v2.0.66.114) ===== -->
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>下划线设置</string>
-			<key>footerText</key>
-			<string>仅在「底沿下划线」模式下生效。指示器画在图标底沿与名称之间的窄缝里，名称保持可见（不隐藏）。宽度按图标宽度比例缩放；间隙为距图标底沿的距离，0=紧贴图标。Dock 位置使用相同的宽度、粗细与距离。</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>下划线宽度 %</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>underlineWidthRatio</string>
-			<key>default</key>
-			<real>55</real>
-			<key>min</key>
-			<real>30</real>
-			<key>max</key>
-			<real>90</real>
-			<key>isContinuous</key>
-			<true/>
-			<key>showValue</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>下划线粗细</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>underlineThickness</string>
-			<key>default</key>
-			<real>2</real>
-			<key>min</key>
-			<real>1</real>
-			<key>max</key>
-			<real>4</real>
-			<key>isContinuous</key>
-			<true/>
-			<key>showValue</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>label</key>
-			<string>与图标距离</string>
-			<key>defaults</key>
-			<string>com.mk.runningdotindicatorprefs</string>
-			<key>key</key>
-			<string>underlineGap</string>
-			<key>default</key>
-			<real>1</real>
-			<key>min</key>
-			<real>0</real>
-			<key>max</key>
-			<real>4</real>
-			<key>isContinuous</key>
-			<true/>
-			<key>showValue</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.mk.runningdotindicator.reload</string>
-		</dict>
-
-		<!-- ===== 操作 (v2.0.66.93) ===== -->
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
+			<string>修改设置即时生效，无需注销。恢复默认：把全部选项还原为出厂默认值（不可撤销）。注销 SpringBoard：仅在出现异常时使用。</string>
 			<key>label</key>
 			<string>操作</string>
-			<key>footerText</key>
-			<string>恢复默认：把上方全部选项还原为出厂默认值（不可撤销）。注销 SpringBoard：重启桌面进程；正常修改设置即时生效，无需注销，仅在出现异常时使用。</string>
 		</dict>
-
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>恢复默认设置</string>
 			<key>action</key>
 			<string>mkResetDefaults:</string>
-			<key>isDestructive</key>
-			<true/>
-		</dict>
-
-		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>注销 SpringBoard</string>
-			<key>action</key>
-			<string>mkRespring:</string>
 			<key>isDestructive</key>
 			<true/>
+			<key>label</key>
+			<string>恢复默认设置</string>
 		</dict>
-
+		<dict>
+			<key>action</key>
+			<string>mkRespring:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>isDestructive</key>
+			<true/>
+			<key>label</key>
+			<string>注销 SpringBoard</string>
+		</dict>
 	</array>
-
 	<key>title</key>
 	<string>运行指示器</string>
 </dict>
