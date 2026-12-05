@@ -106,25 +106,6 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
     //   (.87 太长 / .88 太短 / .82 好 / 又要再短 10%), 说明它是纯审美变量、无客观正解,
     //   故一次性做成可调滑块并把默认设为 90, 终结「改死值 → 推送 → 装包 → 再改」的循环。
     //   实现是沿曲线两端等量裁剪(见 MKBezierSub), 曲率不变 → 依旧贴合图标圆角。
-    // v2.0.66.114: 底沿下划线 —— 直填矩形, 【不加 MKBadgeFrameExtra 扩边】(那是角标弧线
-    //   容纳圆头用的; 本分支 frame 已是精确的下划线矩形, 扩边会导致偏移)。
-    //   线粗 <3 画直角、>=3 画 pill 圆角 —— 细线加圆角会显得发虚, 粗线直角则过于生硬。
-    if (self.mkLocationMode == MKLocationUnderline) {
-        CGContextRef uc = UIGraphicsGetCurrentContext();
-        if (!uc) return;
-        CGRect ur = CGRectInset(rect, 0.5f, 0.5f);
-        if (ur.size.width < 1.0f || ur.size.height < 1.0f) return;
-        UIBezierPath *up;
-        if (cfg.underlineThickness < 3.0f) {
-            up = [UIBezierPath bezierPathWithRect:ur];
-        } else {
-            up = [UIBezierPath bezierPathWithRoundedRect:ur
-                                             cornerRadius:ur.size.height / 2.0f];
-        }
-        [color setFill];
-        [up fill];
-        return;
-    }
     if (self.mkLocationMode == MKLocationBadge) {
         // v2.0.66.105: 线宽随预览同构缩放 52/60 —— 原不缩放会让桌面弧线比预览粗 15%, 显得"重、不贴"
         CGFloat t = cfg.badgeThickness * (52.0f / 60.0f);
@@ -210,6 +191,27 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
         path.lineWidth = t;
         path.lineCapStyle = kCGLineCapRound;
         [path stroke];
+        return;
+    }
+    // v2.0.66.133: 侧边竖条 —— 直填矩形(与下划线同构), 不加 MKBadgeFrameExtra 扩边
+    //   (frame 已是精确竖条矩形)。粗细 <3 画直角、>=3 画 pill 圆角。
+    //   ⚠️ 必须在 fall-through(Replace 整框填充)之前 return, 否则画成巨型实心块。
+    // v2.0.66.134: 🔴 去掉 CGRectInset(0.5) —— 竖条宽度恰好 = sideThickness(1~4pt),
+    //   内缩 0.5 会让宽度减 1: =1 时变 0 被下面的 width<1 判据直接 return(完全不画),
+    //   =2 时只剩 1pt(细如发丝)。下划线不暴露是因为它默认 3pt 起; 竖条可调到 1 必现。
+    //   frame 已是精确矩形, 不需要为抗锯齿留边, 直接用 rect。
+    if (self.mkLocationMode == MKLocationSide) {
+        CGContextRef sc = UIGraphicsGetCurrentContext();
+        if (!sc) return;
+        CGRect sr = rect;   // .134: 不 inset —— 保住 1pt 细条
+        if (sr.size.width < 1.0f || sr.size.height < 1.0f) return;
+        // v2.0.66.135: 恒圆角竖条 —— 去掉 <3pt 的直角分支, 所有粗细都画 pill(两端半圆)。
+        //   ⚠️ 1pt 时圆角半径 0.5pt, 几何上是 pill 但肉眼圆头很弱(受限于物理宽度), 属预期。
+        //   预览 MKRootListController.m 的 cornerRadius 必须同步改, 保持「预览=桌面」同构。
+        UIBezierPath *sp = [UIBezierPath bezierPathWithRoundedRect:sr
+                                                      cornerRadius:sr.size.width / 2.0f];
+        [color setFill];
+        [sp fill];
         return;
     }
 
