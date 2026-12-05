@@ -34,23 +34,32 @@ static NSArray *MKAllPrefKeys(void) {
     static NSArray *keys = nil;
     if (!keys) keys = @[ @"enabled", @"shape", @"dotSize", @"barWidth", @"barHeight",
                          @"colorMode", @"color", @"customColor",
-                         @"folderIndicators", @"keepBetaDot", @"opacity",
+                         @"folderIndicators", @"keepBetaDot" /* v2.0.66.140 已移除, 留键供恢复默认清残留 */, @"opacity",
                          @"locationMode", @"locationModeHome", @"locationModeDock", @"locationModeFolder",
                          @"badgeCorner", @"badgeThickness",
                          @"badgeArcLength", @"badgeInset",
-                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap" ];
+                         // v2.0.66.137: 下划线模式已移除; 旧键仍留在清单里, 让「恢复默认」顺手清掉残留值。
+                         @"underlineWidthRatio", @"underlineThickness", @"underlineGap",
+                         @"sidePosition", @"sideLengthRatio", @"sideThickness", @"sideGap" ];
     return keys;
 }
 
 // v2.0.66.122: 前向声明(定义在文件后部), 供上方 specifiers getter / 预览方法调用, 避免隐式声明(-Werror)。
 static NSInteger MKReadIntPref(NSString *key);
 static NSInteger MKEffectiveMode(void);
+// v2.0.66.135: 方案A 动态展开 —— 按当前模式过滤「模式专属参数组」。
+//   定义在文件后部(MKKeyDisabledForAnyMode 之后), 这里前置声明供 getter / reloadSpecifiers 调用。
+//   返回新的 NSMutableArray(不改入参) —— _specifiers ivar 类型是 NSMutableArray*, 返回值须同型(-Werror)。
+static NSMutableArray *MKFilterSpecifiersForMode(NSArray *specs);
+static void MKMigrateLegacyModes(void);
 
 // ── 2026 玻璃风格常量 ──
 static const CGFloat kHeroHeight = 150.0f;
 static const CGFloat kHeroPad    = 24.0f;
-static const CGFloat kCardRadius = 16.0f;
-static const CGFloat kCardAlpha  = 0.62f; // 卡片半透明 → 透出毛玻璃背景
+static UIColor *MKHyperCardColor(void);
+static UIImage *MKRowIcon(NSString *key, NSString *label);
+static const CGFloat kCardRadius = 13.0f;   // v2.0.66.145: 22 对单行卡片太圆(近胶囊), 用户实机认可 ~13 的效果
+static const CGFloat kCardAlpha  = 1.0f;  // v2.0.66.144: 澎湃 OS 风格为实心白卡(不再半透明玻璃)
 
 // 头图模拟图标尺寸（更精致，与真实桌面图标比例一致）
 static const CGFloat kIconSize   = 52.0f;
@@ -76,8 +85,24 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
 
 @implementation MKRootListController
 
+// v2.0.66.145: 图标挂到 specifier 的 iconImage 上 —— PSTableCell 每次 refreshCellContents(开关一动就会)
+//   都按 specifier 重设 imageView, 只在 willDisplay 里塞 cell.imageView 会被清掉(实机: 动开关后图标消失)。
+//   滑块行用自建图标视图(tag 8615), 不挂 iconImage 以免与自建标题重叠。
+static void MKAttachRowIcons(NSArray *specs) {
+    for (id obj in specs) {
+        if (![obj isKindOfClass:[PSSpecifier class]]) continue;
+        PSSpecifier *spec = (PSSpecifier *)obj;
+        NSString *cls = [spec propertyForKey:@"cell"] ?: @"";
+        if ([cls rangeOfString:@"Slider"].location != NSNotFound) continue;
+        if ([cls rangeOfString:@"Group"].location != NSNotFound) continue;
+        UIImage *img = MKRowIcon([spec propertyForKey:@"key"], [spec propertyForKey:@"label"]);
+        if (img) [spec setProperty:img forKey:@"iconImage"];
+    }
+}
+
 - (NSArray *)specifiers {
     if (!_specifiers) {
+        MKMigrateLegacyModes();   // v2.0.66.137: 旧值 2(下划线) → 1(角标), 须在过滤/置灰读模式之前
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
         // v2.0.66.117: 规格重载(切换模式/恢复默认后 reloadSpecifiers)时清掉行高缓存,
         //   避免旧的 indexPath→78 落到结构变了的行上。
@@ -95,26 +120,13 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
                 [spec setProperty:[NSNumber numberWithFloat:78.0f] forKey:@"height"];
             }
         }
-        // v2.0.66.124: 非混搭(主模式!=3)时, 从数据源【原地】移除三个分区子选择器(按 key 属性匹配)。
-        //   表格数据源读的是 _specifiers ivar 本体 —— .122 只改 getter 返回值无效; .123 的「按 plist id 定位子选择器」
-        //   按 plist id 键查找实测落空(id 键未必映射进 specifier identifier), 移除循环空转。
-        //   故双保险: ①此处 getter 载入时改 _specifiers 本体; ②reloadSpecifiers 里按同一 key 口径再过滤一次
-        //   (reloadSpecifiers 会先 self.specifiers=nil 让 super 从 plist 还原全量, 须重新过滤才能隐藏)。
-        if (MKReadIntPref(@"locationMode") != 3) {
-            NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[_specifiers count]];
-            for (id obj in _specifiers) {
-                if ([obj isKindOfClass:[PSSpecifier class]]) {
-                    NSString *k = [(PSSpecifier *)obj propertyForKey:@"key"];
-                    if (k && ([k isEqualToString:@"locationModeHome"]
-                           || [k isEqualToString:@"locationModeDock"]
-                           || [k isEqualToString:@"locationModeFolder"])) {
-                        continue;
-                    }
-                }
-                [kept addObject:obj];
-            }
-            _specifiers = kept;
-        }
+        // v2.0.66.135 (方案A): 按当前模式原地过滤 —— 隐藏【模式专属参数组】+【非混搭的三分区子选择器】。
+        //   表格数据源读的是 _specifiers ivar 本体 —— .122 只改 getter 返回值无效; .123 的「按 plist id 定位」
+        //   实测落空(plist id 键未必映射进 specifier identifier)。故双保险:
+        //   ①此处 getter 载入时改 _specifiers 本体; ②reloadSpecifiers 里按【同一函数】再过滤一次
+        //   (reloadSpecifiers 会先 self.specifiers=nil 让 super 从 plist 还原全量, 须重新过滤)。
+        _specifiers = MKFilterSpecifiersForMode(_specifiers);
+        MKAttachRowIcons(_specifiers);
     }
     return _specifiers;
 }
@@ -130,22 +142,24 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
     // 否则切回混搭时子选择器不会回来。
     self.specifiers = nil;
     [super reloadSpecifiers];
-    // 非混搭(主模式!=3)时, 从数据源【原地】移除三个分区子选择器(按 key 属性匹配, 与 getter 同法)。
-    if (MKReadIntPref(@"locationMode") != 3) {
-        NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[_specifiers count]];
-        for (id obj in _specifiers) {
-            if ([obj isKindOfClass:[PSSpecifier class]]) {
-                NSString *k = [(PSSpecifier *)obj propertyForKey:@"key"];
-                if (k && ([k isEqualToString:@"locationModeHome"]
-                       || [k isEqualToString:@"locationModeDock"]
-                       || [k isEqualToString:@"locationModeFolder"])) {
-                    continue;
-                }
+    // v2.0.66.135 (方案A): 与 getter【同口径】的统一过滤(模式专属组 + 三分区子选择器)。
+    _specifiers = MKFilterSpecifiersForMode(_specifiers);
+    MKAttachRowIcons(_specifiers);
+}
+
+// v2.0.66.145: 单行刷新(动开关/选完下拉)后 PSTableCell 会重设内容与背景, 我们的卡片样式/图标丢失,
+//   直到返回再进才恢复。刷新后对可见行补跑一次样式(只做几何与外观, 无副作用)。
+- (void)reloadSpecifier:(PSSpecifier *)specifier animated:(BOOL)animated {
+    [super reloadSpecifier:specifier animated:animated];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            UITableView *t = [self mk_table];
+            for (NSIndexPath *ip in [t indexPathsForVisibleRows]) {
+                UITableViewCell *c = [t cellForRowAtIndexPath:ip];
+                if (c) [self tableView:t willDisplayCell:c forRowAtIndexPath:ip];
             }
-            [kept addObject:obj];
-        }
-        _specifiers = kept;
-    }
+        } @catch (NSException *e) {}
+    });
 }
 
 // v2.0.66.117: 逐行行高 —— 只把滑块行抬到 78pt, 其余行保持系统默认。
@@ -191,28 +205,29 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
 }
 
 // #RRGGBB / RRGGBB / #RGB → UIColor，非法返回 nil
+// v2.0.66.148: 与 Tweak 侧 MKConfig +strictColorFromHex 同一套规则(3/6/8 位纯十六进制, 无效 → nil)。
 static UIColor *MKColorFromHex(NSString *hex) {
-    if (!hex || hex.length == 0) return nil;
-    NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    s = [s stringByReplacingOccurrencesOfString:@"#" withString:@""];
-    if (s.length >= 2 && [[s substringToIndex:2] caseInsensitiveCompare:@"0x"] == NSOrderedSame) {
-        s = [s substringFromIndex:2];
+    if (![hex isKindOfClass:[NSString class]]) return nil;
+    NSString *c = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([c hasPrefix:@"#"]) c = [c substringFromIndex:1];
+    else if (c.length >= 2 && [[c substringToIndex:2] caseInsensitiveCompare:@"0x"] == NSOrderedSame) c = [c substringFromIndex:2];
+    NSCharacterSet *nonHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+    if (!c.length || [c rangeOfCharacterFromSet:nonHex].location != NSNotFound) return nil;
+    if (c.length == 3) {
+        NSMutableString *e = [NSMutableString string];
+        for (NSUInteger k = 0; k < 3; k++) { unichar ch = [c characterAtIndex:k]; [e appendFormat:@"%C%C", ch, ch]; }
+        c = e;
+    } else if (c.length == 8) {
+        c = [c substringToIndex:6];
+    } else if (c.length != 6) {
+        return nil;
     }
-    if (s.length == 3) {
-        s = [NSString stringWithFormat:@"%c%c%c%c%c%c",
-              [s characterAtIndex:0], [s characterAtIndex:0],
-              [s characterAtIndex:1], [s characterAtIndex:1],
-              [s characterAtIndex:2], [s characterAtIndex:2]];
-    }
-    if (s.length != 6) return nil;
     unsigned int rgb = 0;
-    if ([[NSScanner scannerWithString:s] scanHexInt:&rgb]) {
-        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0f
-                               green:((rgb >> 8) & 0xFF) / 255.0f
-                                blue:(rgb & 0xFF) / 255.0f
-                               alpha:1.0f];
-    }
-    return nil;
+    [[NSScanner scannerWithString:c] scanHexInt:&rgb];
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0f
+                           green:((rgb >> 8) & 0xFF) / 255.0f
+                            blue:(rgb & 0xFF) / 255.0f
+                           alpha:1.0f];
 }
 
 #pragma mark - 玻璃头图(实时预览)
@@ -227,12 +242,14 @@ static UIColor *MKColorFromHex(NSString *hex) {
         hero.backgroundColor = [UIColor clearColor];
         hero.clipsToBounds = YES;
 
-        // 毛玻璃底
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular];
-        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:blur];
-        glass.frame = hero.bounds;
+        // v2.0.66.144: 澎湃 OS 风格 —— 头图改为浮在浅灰底上的实心大圆角卡片(原为全宽毛玻璃)。
+        UIView *glass = [[UIView alloc] initWithFrame:CGRectInset(hero.bounds, 12.0f, 8.0f)];
+        glass.backgroundColor = MKHyperCardColor();
+        glass.layer.cornerRadius = kCardRadius;
+        if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         glass.userInteractionEnabled = NO;
+        glass.tag = 8620;   // v2.0.66.146: layoutHero 按真实表宽/卡片位置显式摆放
         [hero addSubview:glass];
 
         // 内容层(透明，浮在玻璃上)
@@ -321,24 +338,26 @@ static UIColor *MKColorFromHex(NSString *hex) {
         [self updateBadgePreview];
         return;
     }
-    // v2.0.66.114: 底沿下划线 —— 名称保留(不藏), 指示器复用 previewIndicator 画在图标底沿下方。
-    //   与 drawRect 同构: 宽 = 图标宽 × ratio, 粗 = thickness, y = 图标底沿 + gap;
-    //   粗细 <3 画直角(与 drawRect 的分支判据一致), >=3 画 pill 圆角。
-    if (locMode == 2) {
+    // v2.0.66.133: 侧边竖条 —— 与 drawRect 同构: 长 = 图标高 × ratio, 粗 = thickness,
+    //   左右由 sidePosition。名称保留(不藏)。预览图标固定 52pt, 与桌面 60pt 不同,
+    //   gap 不乘 scale。
+    if (locMode == 4) {
         self.previewIndicator.hidden = NO;
         self.previewName.hidden      = NO;
         self.previewBadge.hidden     = YES;
-        CGFloat ratio = [[self readValueForKey:@"underlineWidthRatio" default:@55 expectedClass:[NSNumber class]] floatValue];
+        CGFloat ratio = [[self readValueForKey:@"sideLengthRatio" default:@45 expectedClass:[NSNumber class]] floatValue];
         if (ratio < 30.0f) ratio = 30.0f; else if (ratio > 90.0f) ratio = 90.0f;
-        CGFloat th    = [[self readValueForKey:@"underlineThickness" default:@2  expectedClass:[NSNumber class]] floatValue];
+        CGFloat th = [[self readValueForKey:@"sideThickness" default:@3 expectedClass:[NSNumber class]] floatValue];
         if (th < 1.0f) th = 1.0f; else if (th > 4.0f) th = 4.0f;
-        CGFloat gap   = [[self readValueForKey:@"underlineGap" default:@1 expectedClass:[NSNumber class]] floatValue];
+        CGFloat gap = [[self readValueForKey:@"sideGap" default:@1 expectedClass:[NSNumber class]] floatValue];
         if (gap < 0.0f) gap = 0.0f; else if (gap > 4.0f) gap = 4.0f;
-        CGFloat iconW = self.previewIcon.frame.size.width;
-        CGFloat uy = CGRectGetMaxY(self.previewIcon.frame) + gap;
-        CGFloat ux = CGRectGetMidX(self.previewIcon.frame) - (iconW * ratio / 100.0f) / 2.0f;
-        self.previewIndicator.frame = CGRectMake(ux, uy, iconW * ratio / 100.0f, th);
-        self.previewIndicator.layer.cornerRadius = (th < 3.0f) ? 0.0f : th / 2.0f;
+        BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+        CGRect ic = self.previewIcon.frame;
+        CGFloat sl = ic.size.height * ratio / 100.0f;
+        CGFloat sx = left ? (CGRectGetMinX(ic) - gap - th) : (CGRectGetMaxX(ic) + gap);
+        self.previewIndicator.frame = CGRectMake(sx, CGRectGetMidY(ic) - sl/2.0f, th, sl);
+        // v2.0.66.135: 恒圆角 —— 与 drawRect 的 Side 分支同构(去掉 <3 直角分支)。
+        self.previewIndicator.layer.cornerRadius = th / 2.0f;
         return;
     }
     self.previewIndicator.hidden = NO;
@@ -477,6 +496,27 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
     CGFloat W = self.heroView.bounds.size.width;
     if (W < 1) W = (self.view.bounds.size.width > 0) ? self.view.bounds.size.width : 320.0f;
 
+    // v2.0.66.146: 头图卡片右侧贴屏 —— hero 按 self.view 宽创建, 可能比表格宽, 右缘被裁掉。
+    //   这里把 hero 宽度对齐表格, 卡片左右边与下方设置卡片对齐(取一个可见行的 x/宽), 两侧都露出圆角。
+    @try {
+        UITableView *t = [self mk_table];
+        CGFloat TW = t.bounds.size.width;
+        if (TW > 1 && fabs(TW - W) > 0.5f) {
+            CGRect f = self.heroView.frame; f.size.width = TW; self.heroView.frame = f;
+            W = TW;
+            t.tableHeaderView = self.heroView;
+        }
+        CGFloat cx = 12.0f, cw = W - 24.0f;
+        for (UITableViewCell *c in t.visibleCells) {
+            UIView *bgv = c.backgroundView;
+            CGRect r = bgv ? [bgv convertRect:bgv.bounds toView:t] : c.frame;
+            if (r.size.width > 100.0f && r.size.width <= W) { cx = r.origin.x; cw = r.size.width; break; }
+        }
+        if (cx + cw > W - 4.0f) { cx = 12.0f; cw = W - 24.0f; }   // 行卡片本身贴边 → 用固定内缩
+        UIView *glass = [self.heroView viewWithTag:8620];
+        if (glass) glass.frame = CGRectMake(cx, 8.0f, MAX(0.0f, cw), self.heroView.bounds.size.height - 16.0f);
+    } @catch (NSException *e) {}
+
     CGFloat leftW = kHeroPad + kIconSize + 20.0f; // 图标 + 标题左侧间距
     CGRect t1 = CGRectMake(leftW, 44, W - leftW - kHeroPad, 22);
     CGRect t2 = CGRectMake(leftW, 72, W - leftW - kHeroPad, 18);
@@ -492,10 +532,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
         if (!self.heroView) return;
 
         NSString *custom = [self readValueForKey:@"customColor" default:@"" expectedClass:[NSString class]];
-        NSString *hex = (custom && custom.length > 0)
-            ? custom
-            : [self readValueForKey:@"color" default:@"#34C759" expectedClass:[NSString class]];
-        UIColor *col = MKColorFromHex(hex) ?: [UIColor systemGreenColor];
+        // v2.0.66.148: 自定义色无效 → 退回预设色, 与 Tweak 实际显示一致
+        UIColor *col = (custom.length > 0) ? MKColorFromHex(custom) : nil;
+        if (!col) col = MKColorFromHex([self readValueForKey:@"color" default:@"#34C759" expectedClass:[NSString class]]);
+        if (!col) col = [UIColor systemGreenColor];
         NSInteger mode = [[self readValueForKey:@"colorMode" default:@0 expectedClass:[NSNumber class]] integerValue];
         CGFloat opacity = [[self readValueForKey:@"opacity" default:@1.0f expectedClass:[NSNumber class]] floatValue];
 
@@ -517,6 +557,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
             self.previewCaption.text = (mode == 1)
                 ? [NSString stringWithFormat:@"%@角 · 主色调近似", cn]
                 : [NSString stringWithFormat:@"%@角 · 名称保留", cn];
+        } else if (locMode == 4) {
+            BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+            self.previewTitle.text   = @"实时预览 · 侧边竖条";
+            self.previewCaption.text = [NSString stringWithFormat:@"%@侧 · 名称保留", left ? @"左" : @"右"];
         } else if (mode == 1) {
             self.previewTitle.text   = @"实时预览 · 主色调";
             self.previewCaption.text = @"主色调模式下为近似预览";
@@ -564,14 +608,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
     @try {
         UITableView *t = [self mk_table];
         if (t) {
-            // 表格背景透出毛玻璃
-            t.backgroundColor = [UIColor clearColor];
-            if (@available(iOS 13.0, *)) {
-                UIBlurEffect *b = [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular];
-                UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:b];
-                bg.userInteractionEnabled = NO;
-                t.backgroundView = bg;
-            }
+            // v2.0.66.144: 澎湃 OS 风格 —— 纯色浅灰页面底(深色模式纯黑), 不再用毛玻璃。
+            t.backgroundColor = MKHyperPageColor();
+            t.backgroundView = nil;
+            self.view.backgroundColor = MKHyperPageColor();
             // 隐藏系统分隔线，改用悬浮玻璃卡片
             t.separatorStyle = UITableViewCellSeparatorStyleNone;
             t.separatorColor  = [UIColor clearColor];
@@ -621,48 +661,44 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
 #pragma mark - 按 locationMode 置灰无关控件 (v2.0.66.86)
 
 // 当前显示位置模式下，哪些偏好项是【无作用】的 → 置灰 + 禁交互。
-//   locationMode: 0 = 替换名称(MKLocationReplace)  1 = 角标(MKLocationBadge)  2 = 底沿下划线(MKLocationUnderline)
+//   locationMode: 0 = 替换名称(MKLocationReplace)  1 = 角标(MKLocationBadge)  3 = 混搭  4 = 侧边竖条
+//   (2 = 原底沿下划线, v2.0.66.137 移除, 由 MKMigrateLegacyModes 迁移为 1)
 //
 // 角标模式无关项:
 //   shape/dotSize/barWidth/barHeight —— 角标只画弧线, 形状与点/横条尺寸全不读取。
-//   keepBetaDot                     —— 角标模式不藏名, 小黄点整套 machinery 已交还系统 (Tweak 侧门控)。
 //   folderIndicators                —— 角标模式下文件夹指示器【强制生效】, 开关已被 Tweak 侧忽略。
 // 替换名称模式无关项:
 //   badgeCorner/badgeThickness/badgeInset/badgeArcLength —— 角标专属几何参数。
 //
-// ⚠️ 不置灰 enabled/colorMode/color/customColor/opacity/locationMode/locationModeHome/locationModeDock/locationModeFolder: 三模式共用 (下划线模式已含替换模式专属参数)。
+// ⚠️ 不置灰 enabled/colorMode/color/customColor/opacity/locationMode/locationModeHome/locationModeDock/locationModeFolder: 各模式共用。
 static BOOL MKKeyDisabledForMode(NSString *key, NSInteger mode) {
     if (!key.length) return NO;
     if (mode == 1) { // 角标模式
         static NSSet *badgeOff = nil;
         if (!badgeOff) badgeOff = [NSSet setWithArray:@[ @"shape", @"dotSize", @"barWidth",
-                                                        @"barHeight", @"keepBetaDot",
+                                                        @"barHeight",
                                                         @"folderIndicators",
-                                                        @"underlineWidthRatio",
-                                                        @"underlineThickness",
-                                                        @"underlineGap" ]];
+                                                        @"sidePosition", @"sideLengthRatio",
+                                                        @"sideThickness", @"sideGap" ]];
         return [badgeOff containsObject:key];
     }
-    // v2.0.66.114: 底沿下划线模式 —— 专属参数是 underline*; 角标 + 替换模式专属参数都用不到。
-    //   注: 三种模式都【不藏名】, 故与角标共用「不置灰」名单(enabled/colorMode/color/
-    //   customColor/opacity/locationMode)。⚠️ 2026-10-06 修正: 之前漏掉替换模式专属参数
-    //   → 下划线模式下替换模式的开关仍亮着; 现补 shape/dotSize/barWidth/barHeight/keepBetaDot/
-    //   folderIndicators, 与角标模式(mode 1)一致地整组置灰。
-    if (mode == 2) { // 底沿下划线
-        static NSSet *underlineOff = nil;
-        if (!underlineOff) underlineOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
-                                                                @"badgeInset", @"badgeArcLength",
-                                                                @"shape", @"dotSize", @"barWidth",
-                                                                @"barHeight", @"keepBetaDot",
-                                                                @"folderIndicators" ]];
-        return [underlineOff containsObject:key];
+    // v2.0.66.133: 侧边竖条(4) —— 专属参数是 side*; 与角标/替换的专属参数全用不到。
+    //   同样不藏名 → 与角标共用「shape/dotSize/.../folderIndicators 置灰」名单。
+    if (mode == 4) {
+        static NSSet *sideOff = nil;
+        if (!sideOff) sideOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
+                                                       @"badgeInset", @"badgeArcLength",
+                                                       @"shape", @"dotSize", @"barWidth",
+                                                       @"barHeight",
+                                                       @"folderIndicators" ]];
+        return [sideOff containsObject:key];
     }
+    // 默认 = 替换名称(0): 角标 + 侧边专属参数全置灰。
     static NSSet *replaceOff = nil;
     if (!replaceOff) replaceOff = [NSSet setWithArray:@[ @"badgeCorner", @"badgeThickness",
                                                          @"badgeInset", @"badgeArcLength",
-                                                         @"underlineWidthRatio",
-                                                         @"underlineThickness",
-                                                         @"underlineGap" ]];
+                                                         @"sidePosition", @"sideLengthRatio",
+                                                         @"sideThickness", @"sideGap" ]];
     return [replaceOff containsObject:key];
 }
 
@@ -679,6 +715,27 @@ static NSInteger MKReadIntPref(NSString *key) {
         if ([obj isKindOfClass:[NSNumber class]]) return [obj integerValue];
     }
     return 0;
+}
+// v2.0.66.137: 底沿下划线(2)已移除 —— 把旧配置里的 2 一次性改写为 1(角标, 同为名称保留类),
+//   与 Tweak 侧 MKConfig 的读取迁移同口径。写回后广播 reload, 让 SpringBoard 立即同步。
+static void MKMigrateLegacyModes(void) {
+    BOOL changed = NO;
+    for (NSString *k in @[ @"locationMode", @"locationModeHome", @"locationModeDock", @"locationModeFolder" ]) {
+        CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, (__bridge CFStringRef)kPrefsDomain);
+        if (!v) continue;
+        id obj = (__bridge_transfer id)v;
+        if ([obj isKindOfClass:[NSNumber class]] && [obj integerValue] == 2) {
+            CFPreferencesSetValue((__bridge CFStringRef)k, (__bridge CFPropertyListRef)@1,
+                                  (__bridge CFStringRef)kPrefsDomain,
+                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            changed = YES;
+        }
+    }
+    if (changed) {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsDomain);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             (__bridge CFStringRef)kReloadNotification, NULL, NULL, TRUE);
+    }
 }
 // v2.0.66.122: 预览/读取用的「当前生效主模式」。非混搭 → 主模式; 混搭 → 主屏子键(预览单图标反映主屏)。
 static NSInteger MKEffectiveMode(void) {
@@ -699,10 +756,158 @@ static BOOL MKKeyDisabledForAnyMode(NSString *key) {
         && MKKeyDisabledForMode(key, folder);
 }
 
+// ── v2.0.66.135 方案A: 模式专属参数组动态显示 ──────────────────────────
+//  group cell 的 label(与 Root.plist 逐字一致) → 专属模式值。
+//  0=替换名称 / 1=角标 / 4=侧边竖条。
+//  v2.0.66.137: 替换专属原「形状/圆点大小/横条尺寸/文件夹图标」4 组合并为一组「替换名称设置」。
+static NSInteger MKModeForGroupLabel(NSString *label) {
+    if (!label.length) return -1;
+    if ([label isEqualToString:@"替换名称设置"]) return 0;
+    if ([label isEqualToString:@"角标设置"]) return 1;
+    if ([label isEqualToString:@"侧边竖条设置"]) return 4;
+    return -1;   // 非模式专属组(通用/颜色/位置模式等), 恒显示
+}
+
+// 某模式的专属组当前是否该显示。非混搭 → 主模式匹配; 混搭 → 三分区并集(任一分区用到即显示),
+//  与 MKKeyDisabledForAnyMode 的并集哲学一致(否则混搭下角标分区的参数全被隐藏, 用户调不了)。
+static BOOL MKModeGroupVisible(NSInteger groupMode) {
+    if (groupMode < 0) return YES;
+    NSInteger master = MKReadIntPref(@"locationMode");
+    if (master != 3) return (master == groupMode);
+    NSInteger home   = MKReadIntPref(@"locationModeHome");
+    NSInteger dock   = MKReadIntPref(@"locationModeDock");
+    NSInteger folder = MKReadIntPref(@"locationModeFolder");
+    return (home == groupMode || dock == groupMode || folder == groupMode);
+}
+
+// 过滤出新的数组: ①模式专属组(组头+其下所有行)按当前模式显隐; ②非混搭时移除三分区子选择器。
+//  ⚠️ 直接重建数组(不用逐个删行的私有方法), 避免与 reloadSpecifiers 的整表重载时序打架(.122/.124 铁律)。
+//  ⚠️ 不改入参、返回新数组 —— loadSpecifiersFromPlistName 的返回类型不保证可变。
+static NSMutableArray *MKFilterSpecifiersForMode(NSArray *specs) {
+    if (!specs) return [NSMutableArray array];
+    BOOL masterMixed = (MKReadIntPref(@"locationMode") == 3);
+    BOOL shapeBar = (MKReadIntPref(@"shape") == 1);   // v2.0.66.137: 圆点只显示直径, 横条只显示宽/高
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[specs count]];
+    BOOL inModeGroup = NO;      // 当前行是否落在某个「模式专属组」内
+    BOOL groupVisible = YES;    // 该组当前是否该显示
+    for (id obj in specs) {
+        if (![obj isKindOfClass:[PSSpecifier class]]) { [kept addObject:obj]; continue; }
+        PSSpecifier *spec = (PSSpecifier *)obj;
+        NSString *cell = [spec propertyForKey:@"cell"] ?: @"";
+        if ([cell isEqualToString:@"PSGroupCell"]) {
+            // 新组开始 —— 判定该组是否模式专属、是否显示
+            NSInteger gm = MKModeForGroupLabel([spec propertyForKey:@"label"]);
+            inModeGroup = (gm >= 0);
+            groupVisible = MKModeGroupVisible(gm);
+            if (!groupVisible) continue;   // 整组隐藏: 组头不要
+            [kept addObject:obj];
+            continue;
+        }
+        // 普通行: 落在隐藏的模式专属组内 → 丢弃
+        if (inModeGroup && !groupVisible) continue;
+        // 三分区子选择器: 非混搭时隐藏(沿用 .124 口径, 现与模式组过滤合并到一处)
+        NSString *k = [spec propertyForKey:@"key"];
+        if (!masterMixed && k && ([k isEqualToString:@"locationModeHome"]
+                               || [k isEqualToString:@"locationModeDock"]
+                               || [k isEqualToString:@"locationModeFolder"])) {
+            continue;
+        }
+        if (k && ((shapeBar && [k isEqualToString:@"dotSize"])
+               || (!shapeBar && ([k isEqualToString:@"barWidth"] || [k isEqualToString:@"barHeight"])))) {
+            continue;
+        }
+        [kept addObject:obj];
+    }
+    return kept;
+}
+
 // 对一个 cell 施加/解除「灰化」。
 // ⚠️ 只设 cell.userInteractionEnabled = NO 【不够】: PSSwitchTableCell 的 UISwitch、
 //    PSSegmentTableCell 的 UISegmentedControl、PSSliderTableCell 的 UISlider 都挂在
 //    accessoryView / contentView 上, 各自独立接收 touch。必须同时把 -control 置 enabled=NO。
+#pragma mark - 澎湃 OS 风格 (v2.0.66.144)
+
+// 页面底色: 浅色 #F7F7F7 / 深色纯黑; 卡片: 浅色白 / 深色 #1C1C1E。
+static UIColor *MKHyperPageColor(void) {
+    if (@available(iOS 13.0, *)) {
+        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor blackColor] : [UIColor colorWithRed:0.969f green:0.969f blue:0.969f alpha:1.0f];
+        }];
+    }
+    return [UIColor colorWithRed:0.969f green:0.969f blue:0.969f alpha:1.0f];
+}
+static UIColor *MKHyperCardColor(void) {
+    if (@available(iOS 13.0, *)) {
+        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:0.110f green:0.110f blue:0.118f alpha:1.0f] : [UIColor whiteColor];
+        }];
+    }
+    return [UIColor whiteColor];
+}
+static UIColor *MKRGB(uint32_t hex) {
+    return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0f green:((hex >> 8) & 0xFF) / 255.0f
+                            blue:(hex & 0xFF) / 255.0f alpha:1.0f];
+}
+// 每个设置项的图标: 彩色圆角方块 + 白色 SF Symbol(澎湃 OS 设置页同款)。按 key(按钮行按标题)取。
+static UIImage *MKRowIcon(NSString *key, NSString *label) {
+    static NSMutableDictionary *cache = nil;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *ck = key.length ? key : (label ?: @"");
+    if (!ck.length) return nil;
+    UIImage *hit = cache[ck];
+    if (hit) return hit;
+    static NSDictionary *map = nil;
+    if (!map) map = @{
+        @"enabled":            @[@"power",                          @(0x34C759)],
+        @"locationMode":       @[@"square.grid.2x2.fill",           @(0x3482FF)],
+        @"locationModeHome":   @[@"house.fill",                     @(0x3482FF)],
+        @"locationModeDock":   @[@"dock.rectangle",                 @(0x5E5CE6)],
+        @"locationModeFolder": @[@"folder.fill",                    @(0x1FB6D9)],
+        @"shape":              @[@"circle.square",                  @(0xAF52DE)],
+        @"dotSize":            @[@"circle.fill",                    @(0xFF9500)],
+        @"barWidth":           @[@"arrow.left.and.right",           @(0xFF9500)],
+        @"barHeight":          @[@"arrow.up.and.down",              @(0xFF9500)],
+        @"folderIndicators":   @[@"folder.badge.plus",              @(0x1FB6D9)],
+        @"badgeCorner":        @[@"arrow.up.right.square",          @(0xFF4F8B)],
+        @"badgeThickness":     @[@"lineweight",                     @(0xFF4F8B)],
+        @"badgeArcLength":     @[@"ruler",                          @(0xFF4F8B)],
+        @"badgeInset":         @[@"arrow.up.left.and.arrow.down.right", @(0xFF4F8B)],
+        @"sidePosition":       @[@"sidebar.left",                   @(0x5E5CE6)],
+        @"sideLengthRatio":    @[@"ruler",                          @(0x5E5CE6)],
+        @"sideThickness":      @[@"lineweight",                     @(0x5E5CE6)],
+        @"sideGap":            @[@"arrow.left.and.right",           @(0x5E5CE6)],
+        @"colorMode":          @[@"paintpalette.fill",              @(0xFF3B30)],
+        @"color":              @[@"paintbrush.fill",                @(0xFF3B30)],
+        @"customColor":        @[@"eyedropper",                     @(0xFF3B30)],
+        @"opacity":            @[@"circle.lefthalf.filled",         @(0x8E8E93)],
+        @"恢复默认设置":         @[@"arrow.counterclockwise",         @(0xFF9500)],
+        @"注销 SpringBoard":    @[@"arrow.clockwise.circle.fill",    @(0xFF3B30)],
+    };
+    NSArray *e = map[ck];
+    if (!e) return nil;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0f weight:UIImageSymbolWeightSemibold];
+        UIImage *glyph = [UIImage systemImageNamed:e[0] withConfiguration:cfg]
+                      ?: [UIImage systemImageNamed:@"circle.fill" withConfiguration:cfg];
+        UIColor *bgc = MKRGB((uint32_t)[e[1] unsignedIntValue]);
+        CGSize sz = CGSizeMake(30.0f, 30.0f);
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+        UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [bgc setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz.width, sz.height) cornerRadius:9.0f] fill];
+            UIImage *w = [glyph imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+            CGSize g = w.size;
+            [w drawInRect:CGRectMake((sz.width - g.width) / 2.0f, (sz.height - g.height) / 2.0f, g.width, g.height)];
+        }];
+        img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (img) cache[ck] = img;
+        return img;
+    }
+    return nil;
+}
+
 static void MKApplyDimmed(UITableViewCell *cell, BOOL dimmed) {
     if (!cell) return;
     cell.userInteractionEnabled = !dimmed;
@@ -806,12 +1011,18 @@ static void MKApplyBigSliderFrames(UITableViewCell *cell, UISlider *slider, UILa
     CGFloat H = cell.contentView.bounds.size.height;
     if (W <= 0.0f) W = 320.0f;
     if (H <= 0.0f) H = 44.0f;
+    // v2.0.66.144: 行图标(tag 8615)在左, 标题右移让位。
+    UIView *icon = nil;
+    for (UIView *v in cell.contentView.subviews) { if (v.tag == 8615) { icon = v; break; } }
+    CGFloat tx = icon ? 58.0f : 16.0f;
     if (H >= 66.0f) {
-        if (title) title.frame = CGRectMake(16.0f, 10.0f, W * 0.58f, 24.0f);
+        if (icon) icon.frame = CGRectMake(16.0f, 7.0f, 30.0f, 30.0f);
+        if (title) title.frame = CGRectMake(tx, 10.0f, W * 0.58f - (tx - 16.0f), 24.0f);
         if (val)   val.frame   = CGRectMake(W * 0.62f, 12.0f, W * 0.38f - 16.0f, 20.0f);
         slider.frame = CGRectMake(16.0f, H - 34.0f, W - 32.0f, 28.0f);
     } else {
-        if (title) title.frame = CGRectMake(16.0f, (H - 22.0f) / 2.0f, W * 0.30f, 22.0f);
+        if (icon) icon.frame = CGRectMake(16.0f, (H - 30.0f) / 2.0f, 30.0f, 30.0f);
+        if (title) title.frame = CGRectMake(tx, (H - 22.0f) / 2.0f, W * 0.30f, 22.0f);
         slider.frame = CGRectMake(W * 0.36f, (H - 28.0f) / 2.0f, W * 0.38f, 28.0f);
         if (val)   val.frame   = CGRectMake(W * 0.76f, (H - 20.0f) / 2.0f, W * 0.24f - 16.0f, 20.0f);
     }
@@ -843,7 +1054,7 @@ static BOOL MKLayoutBigSliderCell(id owner, UITableViewCell *cell, PSSpecifier *
     // 自建标题：左上。字重/颜色对齐其他设置行(systemFont regular + labelColor), 字号 14(比 15 再小一档)
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.tag = 8613;
-    title.font = [UIFont systemFontOfSize:14.0f weight:UIFontWeightRegular];
+    title.font = [UIFont systemFontOfSize:16.0f weight:UIFontWeightMedium];   // v2.0.66.144: 与普通行标题一致
     title.textColor = [UIColor labelColor];
     title.backgroundColor = [UIColor clearColor];
     title.numberOfLines = 1;
@@ -914,17 +1125,10 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         BOOL isLast  = (indexPath.row == rows - 1);
 
         // 玻璃卡片：半透明 + 柔和阴影
+        // v2.0.66.144: 澎湃 OS 风格实心卡片(无阴影, 大连续圆角)。
         UIView *bg = [[UIView alloc] init];
-        if (@available(iOS 13.0, *)) {
-            bg.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:kCardAlpha];
-        } else {
-            bg.backgroundColor = [UIColor colorWithWhite:1.0f alpha:kCardAlpha];
-        }
-        bg.layer.masksToBounds = NO;
-        bg.layer.shadowColor   = [UIColor blackColor].CGColor;
-        bg.layer.shadowOpacity = 0.05f;
-        bg.layer.shadowOffset  = CGSizeMake(0, 2.0f);
-        bg.layer.shadowRadius  = 8.0f;
+        UIView *card = bg;
+        card.backgroundColor = [MKHyperCardColor() colorWithAlphaComponent:kCardAlpha];
 
         // 按 section 内位置决定圆角：首行只圆上角，末行只圆下角，中间行不圆角，
         // 这样多行分组的子设置拼成【同一张连续卡片】（整体性）。单行 group 则四角都圆。
@@ -940,12 +1144,12 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         }
 
         if (@available(iOS 11.0, *)) {
-            bg.layer.maskedCorners = (CACornerMask)corners;
-            bg.layer.cornerRadius = kCardRadius;
+            card.layer.maskedCorners = (CACornerMask)corners;
+            card.layer.cornerRadius = kCardRadius;
         } else {
-            // iOS 11 以下退化：整组圆角，仍可用
-            bg.layer.cornerRadius = kCardRadius;
+            card.layer.cornerRadius = kCardRadius;
         }
+        if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
 
         // v2.0.66.125: 移除卡片内部分隔黑线 —— 原 `.117` 给非末行加的 sep(tag 8612) 在半透明
         //   玻璃卡 + 模糊暗背景上被看成一条黑线, 且只画在非末行(分组标题下 + 同组倒数第二行),
@@ -971,7 +1175,20 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
             // 先清掉上一次布局可能残留的自建视图(cell 复用), 再重建 ——
             //   顺序反了会把刚建好的那个也删掉。(8611=数值, 8613=标题, 8614=自建滑块)
             for (UIView *v in [cell.contentView subviews]) {
-                if (v.tag == 8611 || v.tag == 8613 || v.tag == 8614) [v removeFromSuperview];
+                if (v.tag == 8611 || v.tag == 8613 || v.tag == 8614 || v.tag == 8615) [v removeFromSuperview];
+            }
+            // v2.0.66.144: 每个设置项加彩色图标。滑块行(自建标题)用独立 UIImageView(tag 8615), 其余走 imageView。
+            UIImage *rowIcon = MKRowIcon(rowKey, [spec propertyForKey:@"label"]);
+            NSString *cellClsName = [spec propertyForKey:@"cell"] ?: @"";
+            BOOL isSliderRow = [cellClsName rangeOfString:@"Slider"].location != NSNotFound;
+            if (rowIcon && isSliderRow) {
+                UIImageView *iv = [[UIImageView alloc] initWithImage:rowIcon];
+                iv.tag = 8615;
+                iv.frame = CGRectMake(16.0f, 7.0f, 30.0f, 30.0f);
+                [cell.contentView addSubview:iv];
+                cell.imageView.image = nil;
+            } else if (rowIcon) {
+                cell.imageView.image = rowIcon;
             }
             if (MKLayoutBigSliderCell(self, cell, spec)) {
                 // v2.0.66.117: 行高走【逐行回调 + 缓存】, 不再碰全局 rowHeight。
@@ -1020,10 +1237,11 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         if (rowKey != nil) {
             BOOL dimmed = MKKeyDisabledForAnyMode(rowKey);
             MKApplyDimmed(cell, dimmed);
+            cell.imageView.alpha = dimmed ? 0.40f : 1.0f;
             // v2.0.66.119: 自建标题/数值/滑块不在 -control 链路上, 灰化要单独跟上,
             //   否则滑块已半透明而标题仍是全黑, 视觉上不成一组。
             for (UIView *v in [cell.contentView subviews]) {
-                if (v.tag == 8611 || v.tag == 8613) v.alpha = dimmed ? 0.40f : 1.0f;
+                if (v.tag == 8611 || v.tag == 8613 || v.tag == 8615) v.alpha = dimmed ? 0.40f : 1.0f;
                 if (v.tag == 8614 && [v isKindOfClass:[UIControl class]]) {
                     UIControl *c = (UIControl *)v;
                     c.enabled = !dimmed;
@@ -1053,7 +1271,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)mkResetDefaults:(PSSpecifier *)specifier {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"恢复默认设置"
-                         message:@"将把本插件的全部选项恢复为出厂默认值（形状、颜色、尺寸、位置模式、角标参数等）。此操作不可撤销。"
+                         message:@"将把本插件的全部选项恢复为出厂默认值（位置模式、形状、尺寸、颜色、角标与竖条参数等）。此操作不可撤销。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消"
                                           style:UIAlertActionStyleCancel
@@ -1090,6 +1308,11 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
     [ac addAction:[UIAlertAction actionWithTitle:@"注销"
                                           style:UIAlertActionStyleDestructive
                                         handler:^(UIAlertAction *a) {
+        // v2.0.66.148: 先写令牌, SpringBoard 侧只认 10s 内的令牌才注销(防其他进程乱发通知)
+        CFPreferencesSetValue(CFSTR("respringToken"),
+                              (__bridge CFPropertyListRef)@([NSDate date].timeIntervalSince1970),
+                              (__bridge CFStringRef)kPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kPrefsDomain);
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)kRespringNotification,
@@ -1123,7 +1346,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 
     // v2.0.66.86: 切换「显示位置」模式 → 整表重载, 让 willDisplayCell: 重新按新模式
     //   计算灰化状态 (仅 reloadSpecifier 只刷本行, 其他行的灰/亮不会跟着变)。
-    if ([key isEqualToString:@"locationMode"] || [key isEqualToString:@"locationModeHome"]
+    if ([key isEqualToString:@"shape"] || [key isEqualToString:@"locationMode"] || [key isEqualToString:@"locationModeHome"]
         || [key isEqualToString:@"locationModeDock"] || [key isEqualToString:@"locationModeFolder"]) {
         @try { [self reloadSpecifiers]; } @catch (NSException *e) {}
     }

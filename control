@@ -1,10 +1,10 @@
 Package: com.mk.runningdotindicator
 Name: RunningDotIndicator
-Version: 2.0.66.132
+Version: 2.0.66.148
 Architecture: iphoneos-arm64
 Description: Adds an indicator (dot or bar) to replace app icon names when apps are running on the home screen.
 Maintainer: 口非口
 Author: 口非口
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
+Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)
 Homepage: https://codebuddy.cn
