@@ -5193,8 +5193,12 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
     if (sInitDone) {
         // v1.6.0: 诊断日志 — 追踪 App 图标出现时机（特别是文件夹内图标）
         
+        // v2.0.66.154: 🔴 Logos hook 里的 self 是 __unsafe_unretained, block 捕获它【不 retain】。
+        //   视图在下一轮主队列前被释放(分屏插件 PanoramicView 反复创建/销毁图标视图时)→ 野指针崩溃。改弱引用。
+        __weak SBIconView *mkWeakSelf = (SBIconView *)self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            MKUpdate(self);
+            SBIconView *mkStrong = mkWeakSelf;
+            if (mkStrong) MKUpdate(mkStrong);
         });
     }
 }
@@ -5412,11 +5416,17 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
                 //   只有回调落空(BFS 不可达竞态)时才补建。块内 bid 复核防 SBIconView 复用错建。
                 if (MKIsAppRunning(bid) && !MKIsForeground(bid)) {
                     NSString *selfBid = bid;
+                    // v2.0.66.154: 🔴 崩溃修复(实机 2026-12-07, PanoramicView 1.2.4 反复打断):
+                    //   Logos 的 self 是 __unsafe_unretained, 原 block 直接捕获 self 不 retain,
+                    //   0.4s 内图标视图被释放 → MKGetCachedBid 里 objc_retain 野指针(EXC_BAD_ACCESS 0x20)。
+                    __weak SBIconView *mkWeakSelf = (SBIconView *)self;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                                    dispatch_get_main_queue(), ^{
+                        SBIconView *mkStrong = mkWeakSelf;
+                        if (!mkStrong) return;                   // 视图已释放 → 交给正常刷新路径
                         if (MKFindIndicator(selfBid)) return;   // 300ms 回调已建好 → 无需兜底
-                        if ([MKGetCachedBid((SBIconView *)self) isEqualToString:selfBid])
-                            MKUpdate((SBIconView *)self);
+                        if ([MKGetCachedBid(mkStrong) isEqualToString:selfBid])
+                            MKUpdate(mkStrong);
                     });
                 }
                 return;
