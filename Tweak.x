@@ -207,6 +207,10 @@ static void MKAssocLabelBid(UIView *label, NSString *bid); // 前向声明（定
 static UIView *MKIconViewForLabel(UIView *label);          // v2.0.7: label→所属 SBIconView 几何反解（关联键/层级失效时终极兜底）
 static void MKLabelDidMoveToWindowHook(id self, SEL _cmd);  // v2.0.7: 创建点拦截（label 进入 window 即刻藏名）
 static void MKArmFolderCloseGuard(void);  // v2.0.8: 关闭保护(缩回动画进行中即武装 guard)；SBFolderView/-didMoveToWindow 与 SBFolderController/-viewWillDisappear 共调用
+// v2.0.66.155: 文件夹打开期间隐藏「非文件夹容器」(主屏 SBIconScrollView / Dock SBDock*) overlay
+static BOOL MKContainerIsFolderInner(UIView *cont);
+static void MKHideNonFolderOverlaysForFolder(void);
+static void MKRestoreNonFolderOverlays(void);
 
 // v2.0.66.132 (P1-lite): 藏名写入【唯一入口】—— 判据逻辑一字不动, 只把散落全工程的
 //   hidden/alpha/layer.opacity/opaque/assoc/removeAllAnimations 写入组合收敛到本函数。
@@ -663,9 +667,14 @@ static void MKUnlockRevealOverlays(void) {
     if (!sContainerToOverlay) return;
     sUnlockFading = YES;
     @try {
-        NSArray *ovs = [[sContainerToOverlay objectEnumerator].allObjects copy];
-        for (UIView *ov in ovs) {
+        // v2.0.66.155: 文件夹打开时叠加解锁 → 非文件夹容器(主屏/Dock)的 overlay 仍保持隐藏,
+        //   只放行文件夹内层容器, 避免解锁把已藏的主屏指示器重新揭出来。
+        BOOL mkKeepNonFolderHidden = (sFolderShown && !sFolderClosing);
+        NSArray *mkOvConts = [[sContainerToOverlay keyEnumerator] allObjects];
+        for (UIView *mkOvCont in mkOvConts) {
+            UIView *ov = [sContainerToOverlay objectForKey:mkOvCont];
             if (!ov) continue;
+            if (mkKeepNonFolderHidden && !MKContainerIsFolderInner(mkOvCont)) continue;
             ov.alpha  = 1.0f;
             ov.hidden = NO;   // 即时取消隐藏, 交原生锁屏揭开揭示(无独立动画)
             // v2.0.66.36 方案C: 解锁揭示时按 bid 验证精准救回单个指示器 ——
@@ -4248,7 +4257,7 @@ static void MKRefreshAllIconsNow(void) {
             }
             if (!hasFolder) {
                 sFolderOpen = NO;
-                
+                MKRestoreNonFolderOverlays();   // v2.0.66.155: watchdog 清位时同步复原(底线兜底)
             }
         }
         NSArray *windows = MKIconRootWindows();   // v2.0.66.96 (B): 官方 windows 不全 → 并入我方两表的 window
@@ -5526,6 +5535,47 @@ static void MKFadeInFolderIndicatorIfClosing(UIView *ind) {
 }
 
 
+// v2.0.66.155: 文件夹打开期间隐藏「非文件夹容器」(主屏 SBIconScrollView / Dock SBDock* 等)的 overlay。
+//   背景(用户实测): 装了去文件夹/壁纸模糊的插件后, 打开文件夹时主屏不模糊而是原样可见 ——
+//   指示器 overlay 是挂在容器上的独立层(不进 SBIconView), 而原逻辑只在 MKUpdate L3702 / layoutSubviews L5382
+//   对主屏图标早退(只跳过刷新, 不隐藏既有点) → 主屏其他 App 的点一直压在文件夹背景上。
+//   判据与 MKHideFolderOverlaysNow 同源取反: 容器类名含 "Folder" 即文件夹内层(SBFloatyFolderScrollView 等)
+//   不藏; 主屏/Dock 等非文件夹容器打开时瞬隐(去动画 + hidden/alpha 双写), 关闭时复原。
+static BOOL MKContainerIsFolderInner(UIView *cont) {
+    if (!cont) return NO;
+    const char *cn = class_getName([cont class]);
+    if (!cn) return NO;
+    if (strstr(cn, "RootFolder") != NULL) return NO;   // SBRootFolderView 是主屏根, 不属打开的文件夹内层
+    return strstr(cn, "Folder") != NULL;
+}
+static void MKHideNonFolderOverlaysForFolder(void) {
+    if (!sContainerToOverlay) return;
+    for (UIView *cont in [[sContainerToOverlay keyEnumerator] allObjects]) {
+        if (!cont) continue;
+        if (MKContainerIsFolderInner(cont)) continue;
+        UIView *ov = [sContainerToOverlay objectForKey:cont];
+        if (ov && (!ov.hidden || ov.alpha > 0.0f)) {
+            [ov.layer removeAllAnimations];
+            ov.hidden = YES;
+            ov.alpha  = 0.0f;
+        }
+    }
+}
+static void MKRestoreNonFolderOverlays(void) {
+    if (sLocked) return;   // 锁屏态由全局隐藏接管, 不提前揭开
+    if (!sContainerToOverlay) return;
+    for (UIView *cont in [[sContainerToOverlay keyEnumerator] allObjects]) {
+        if (!cont) continue;
+        if (MKContainerIsFolderInner(cont)) continue;
+        UIView *ov = [sContainerToOverlay objectForKey:cont];
+        if (ov && (ov.hidden || ov.alpha < 0.99f)) {
+            [ov.layer removeAllAnimations];
+            ov.hidden = NO;
+            ov.alpha  = 1.0f;
+        }
+    }
+}
+
 // v2.0.66.139: 关文件夹【起始】即一次性藏掉所有文件夹内层 overlay(指示器的父层)。
 //   原先「关窗期藏文件夹内指示器」只靠 MKUpdate 里的逐帧不变量 —— 它要等内层图标恰好跑一次 MKUpdate
 //   才生效; 关闭动画开始时内层图标往往没有任何布局/状态变化 → 没人调 MKUpdate → overlay 照常可见,
@@ -5564,6 +5614,7 @@ static void MKFolderReopened(UIView *fv) {
     sFolderOpen = YES; sFolderShown = YES;
     if (sFolderCloseGuard) { dispatch_source_cancel(sFolderCloseGuard); sFolderCloseGuard = NULL; }
     sFolderClosing = NO;
+    MKHideNonFolderOverlaysForFolder();   // v2.0.66.155: 重开/在屏 → 主屏/Dock overlay 让位
     dispatch_async(dispatch_get_main_queue(), ^{ MKRevealFolderIfShown(); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ MKRevealFolderIfShown(); });
 }
@@ -5669,6 +5720,7 @@ static void MKArmFolderCloseGuard(void) {
     if (sFolderOpen || sFolderShown || (mkVC.isViewLoaded && mkVC.view.window)) {
         sFolderOpen = NO; sFolderShown = NO;
         MKArmFolderCloseGuard();
+        MKRestoreNonFolderOverlays();   // v2.0.66.155: 关闭起始即复原主屏/Dock overlay
     }
 }
 %end
@@ -5688,12 +5740,14 @@ static void MKArmFolderCloseGuard(void) {
             sMKFolderViewWeak = me;
             // v2.0.66.143: 关闭中又被加回窗口 = 重开(关窗守卫在跑) → 结束关窗态并补刷新
             if (sFolderClosing) MKFolderReopened(me);
+            MKHideNonFolderOverlaysForFolder();   // v2.0.66.155: 去重分支同样隐藏主屏/Dock overlay
             return; // 同一打开事件的重复触发，跳过
         }
         sLastFolderOpenTS = now;
         sFolderOpen = YES; sFolderShown = YES;
         sMKFolderViewWeak = me;
         sFolderClosing = NO;  // v2.0.3: 开文件夹即退出关动画窗口，避免上一轮关闭的 sFolderClosing 残留误触发诊断
+        MKHideNonFolderOverlaysForFolder();   // v2.0.66.155: 文件夹打开 → 主屏/Dock overlay 让位(去模糊插件下不被盖住)
         
         // v1.6.53: 立即刷新 —— 文件夹打开瞬间标签与指示器会重叠；
         // 0.4s 去重已防止同一打开事件多次触发，这里再排一次异步刷新即可。
@@ -5715,6 +5769,7 @@ static void MKArmFolderCloseGuard(void) {
     } else if (!me.window) {
         sFolderOpen = NO; sFolderShown = NO;
         MKArmFolderCloseGuard();  // v2.0.8: 关闭保护提前到关闭起始武装（见函数注释）
+        MKRestoreNonFolderOverlays();   // v2.0.66.155: 离窗即复原主屏/Dock overlay
           // v2.0.5 探针 A：确认关文件夹窗口是否真的被置位
 
         // v1.6.86: 动画关闭瞬间先把所有「有指示器」的图标 label 强制隐藏（含文件夹内层运行 App），
@@ -6142,7 +6197,7 @@ static void MKPrefsChangedDebounced(CFNotificationCenterRef center, void *observ
                     }
                     if (!hasFolder) {
                         sFolderOpen = NO;
-                        
+                        MKRestoreNonFolderOverlays();   // v2.0.66.155: watchdog 清位时同步复原(底线兜底)
                     }
                 }
                 // v2.0.66.104: 跨模式重建不再经此观察者 —— 已改到 MKPrefsChangedCallback 的 modeChanged 分支
