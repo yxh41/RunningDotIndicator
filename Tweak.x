@@ -5738,6 +5738,18 @@ static void MKArmFolderCloseGuard(void) {
             dispatch_resume(sFolderCloseGuard);
         } else { sFolderClosing = NO;  }}
 
+// v2.0.66.157: 主屏根对象判定 —— SBRootFolderView / SBRootFolderController 是 SBFolderView /
+//   SBFolderController 的子类, 会命中下面两个 %hook; 但它们代表「主屏」而非「打开的文件夹」。
+//   回桌面时根视图入窗 / 根控制器 viewWillAppear 曾把状态置成「文件夹打开」并调 .155 新增的
+//   MKHideNonFolderOverlaysForFolder() → 整桌指示器被藏, 约 1s 后 watchdog 才经
+//   MKRestoreNonFolderOverlays() 复原 = 用户实测「从 App 回桌面桌面指示器全空约 1s 才回来」。
+//   这两个 hook 入口对 RootFolder 直接早退, 不参与文件夹状态机、不隐藏 overlay。
+static BOOL MKIsRootFolderObject(id obj) {
+    if (!obj) return NO;
+    const char *cn = class_getName([obj class]);
+    return (cn != NULL && strstr(cn, "RootFolder") != NULL);
+}
+
 // v2.0.8: 关闭保护提前到「关闭起始」武装（见 MKArmFolderCloseGuard 注释）。
 // SBFolderController 是文件夹 VC，-viewWillDisappear: 在关闭动画【起始】(文件夹仍在窗口内、
 // 内层 App 图标可见) 即触发；门控 sFolderOpen 仅当确在打开态才武装，避免切 App 等其它 disappear 误触发。
@@ -5747,11 +5759,13 @@ static void MKArmFolderCloseGuard(void) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     if (!sInitDone) return;
+    if (MKIsRootFolderObject(self)) return;   // v2.0.66.157: 主屏根控制器出现 ≠ 打开文件夹(否则会藏掉整桌 overlay)
     UIViewController *mkVC = (UIViewController *)self;
     if (sFolderClosing || !sFolderShown) MKFolderReopened(mkVC.isViewLoaded ? mkVC.view : nil);
 }
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
+    if (MKIsRootFolderObject(self)) return;   // v2.0.66.157: 主屏根控制器消失 ≠ 关闭文件夹(不置关闭态/不复原)
     // v2.0.66.141: 只要文件夹视图此刻还在屏上就武装(不再依赖可能失真的 sFolderOpen)。
     UIViewController *mkVC = (UIViewController *)self;
     if (sFolderOpen || sFolderShown || (mkVC.isViewLoaded && mkVC.view.window)) {
@@ -5766,6 +5780,7 @@ static void MKArmFolderCloseGuard(void) {
 - (void)didMoveToWindow {
     %orig;
     UIView *me = (UIView *)self;
+    if (MKIsRootFolderObject(me)) return;   // v2.0.66.157: 主屏根视图入/离窗 ≠ 文件夹开/关(不置状态/不藏主屏与Dock overlay)
     if (me.window && sInitDone) {
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         // v1.6.26: 同一"打开事件"会触发多次 didMoveToWindow(window≠nil)
