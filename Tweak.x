@@ -308,6 +308,14 @@ static void MKWriteOwnedRestore(UIView *label, BOOL animated) {
     sMKOurWrite = prevW;
     MKSetLabelOwnBits(label, 0);
 }
+// v2.0.66.158: Dock 容器类名判定 —— 原生 Dock 为 SBDockView/SBDockIconListView;
+//   装 Lucent / FloatingDockXVI 等开启 iPad 悬浮 Dock 的插件后, Dock 图标容器变成
+//   SBFloatingDockIconListView(: SBDockIconListView, 类名前缀是 SBFloatingDock 不是 SBDock),
+//   只认 "SBDock" 前缀会取不到容器 → MKOverlayForContainer(nil) → Dock 永远没有指示器。
+static BOOL MKClassNameIsDock(const char *cls) {
+    if (!cls) return NO;
+    return strncmp(cls, "SBDock", 5) == 0 || strncmp(cls, "SBFloatingDock", 14) == 0;
+}
 static UIView *MKContainerForIconView(UIView *iv) {
     if (!iv) return nil;
     UIView *anc = iv.superview;
@@ -322,7 +330,7 @@ static UIView *MKContainerForIconView(UIView *iv) {
             // MKContainerForIconView 在 MKUpdate（每个图标每次布局）热路径被调用，原写法每层祖先分配 NSString。
             const char *cls = class_getName([anc class]);
             if (strncmp(cls, "SBIconListView", 13) == 0 ||
-                strncmp(cls, "SBDock", 5) == 0 ||
+                MKClassNameIsDock(cls) ||
                 strcmp(cls, "SBRootFolderView") == 0 ||
                 strcmp(cls, "SBIconController") == 0) {
                 fallback = anc;
@@ -341,7 +349,7 @@ static BOOL MKIsIconInFolder(UIView *iv) {
     // 主屏(SBIconScrollView) / Dock(SBDock*) 之外的容器即文件夹内容器(SBFloatyFolderScrollView 等)。
     // 不依赖 isKindOfClass:UIScrollView —— Dock 的 SBDockIconListView 未必是 scrollView 子类，
     // 误判会让 Dock 后台 App 被当成文件夹内而不显指示器（1.6.65 已修好的 Dock 回退）。
-    BOOL isHomeOrDock = [cls isEqualToString:@"SBIconScrollView"] || [cls hasPrefix:@"SBDock"];
+    BOOL isHomeOrDock = [cls isEqualToString:@"SBIconScrollView"] || [cls hasPrefix:@"SBDock"] || [cls hasPrefix:@"SBFloatingDock"];
     if (isHomeOrDock) return NO;
     // v2.0.11: 长按 App 弹出的 FloatyFolder(SBFloatyFolderScrollView) 是一种「文件夹打开态」，
     // 但它不走 SBFolderController、不会把 sFolderOpen 置 YES、还常被 FOLDER-WATCHDOG 复位成 NO。
@@ -363,9 +371,36 @@ static MKSection MKSectionForIconView(UIView *iv) {
     if (!iv) return MKSectionHome;
     UIView *c = MKContainerForIconView(iv);
     NSString *cls = c ? NSStringFromClass([c class]) : @"";
-    if ([cls hasPrefix:@"SBDock"]) return MKSectionDock;
+    if ([cls hasPrefix:@"SBDock"] || [cls hasPrefix:@"SBFloatingDock"]) return MKSectionDock;
     if ([cls isEqualToString:@"SBIconScrollView"]) return MKSectionHome;
     return MKSectionFolder;
+}
+// v2.0.66.160: 🔴 同一 App 可同时在主屏与悬浮 Dock「最近使用」出现 —— 两个独立 SBIconView 实例、同一 bid。
+//   指示器索引必须按【实例所在分区】分键: Dock 分区实例用 "<bid>#dock", 主屏/文件夹实例仍用 bid。
+//   否则两实例共享 sBidToIndicator 里唯一一个指示器对象: 后更新者把它从对方 overlay 抢走 →
+//   实测(混搭: 主屏替换 + Dock 角标) Dock 正常显示角标, 主屏天气一片空白(没有替换圆点)。
+//   文件夹合成 key(__folder__%p) 本身唯一, 不分键(保持既有 FICON 全链路不变)。
+static NSString *MKIndicatorKeyForIconView(NSString *bid, UIView *iv) {
+    if (!bid.length) return bid;
+    if ([bid hasPrefix:@"__folder__"]) return bid;
+    if (iv && MKSectionForIconView(iv) == MKSectionDock)
+        return [bid stringByAppendingString:@"#dock"];
+    return bid;
+}
+static NSString *MKPlainBidFromIndicatorKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]]) return key;
+    if (key.length > 5 && [key hasSuffix:@"#dock"])
+        return [key substringToIndex:key.length - 5];
+    return key;
+}
+static UIView *MKFindIndicatorForIcon(NSString *bid, UIView *iv) {
+    if (!bid || !sBidToIndicator) return nil;
+    return [sBidToIndicator objectForKey:MKIndicatorKeyForIconView(bid, iv)];
+}
+static BOOL MKHasAnyIndicatorForBid(NSString *bid) {
+    if (!bid || !sBidToIndicator) return NO;
+    if ([sBidToIndicator objectForKey:bid]) return YES;
+    return [sBidToIndicator objectForKey:[bid stringByAppendingString:@"#dock"]] != nil;
 }
 // v2.0.66.149: 混搭模式统一口径 —— 所有「这个图标/label/bid 用哪种模式」的判定都收敛到
 //   MKModeForSection → MKLocationModeForIconView / MKLocationModeForBid / MKModeForLabel 三个入口, 兜底规则一致:
@@ -615,11 +650,19 @@ static BOOL MKIsForeground(NSString *bid);        // App 是否前台
 
 static void MKRemoveIndicatorForBid(NSString *bid) {
     if (!bid) return;
+    // v2.0.66.160: 同时清 Dock 分区实例的独立指示器键("<bid>#dock") —— 主屏与悬浮 Dock 最近使用
+    //   可同时存在同一 App 的两个图标实例, 各自持有一个指示器对象(App 退出/进前台时两者都要撤)。
     UIView *ind = MKFindIndicator(bid);
     if (ind) {
         [ind removeFromSuperview];
     }
-    if (sBidToIndicator) [sBidToIndicator removeObjectForKey:bid];
+    NSString *mkDockKey = [bid stringByAppendingString:@"#dock"];
+    UIView *mkDockInd = (sBidToIndicator ? [sBidToIndicator objectForKey:mkDockKey] : nil);
+    if (mkDockInd && mkDockInd != ind) [mkDockInd removeFromSuperview];
+    if (sBidToIndicator) {
+        [sBidToIndicator removeObjectForKey:bid];
+        [sBidToIndicator removeObjectForKey:mkDockKey];
+    }
     // v1.6.86: 仅在 App 确实不再运行时才恢复名字。文件夹关闭时内层 App 的指示器视图被拆掉
     // （didMoveToWindow(nil)），但 App 仍在后台运行 → 名字必须继续隐藏，否则缩回动画里闪一下。
     if (sHiddenBids && !MKIsAppRunning(bid)) [sHiddenBids removeObject:bid];
@@ -792,7 +835,7 @@ static CGRect MKIndicatorFrameInOverlay(SBIconView *iv, UIView *overlay, MKConfi
 }
 static void MKRepositionIndicator(NSString *bid, SBIconView *iv, MKConfig *cfg) {
     if (!bid || !iv || !cfg) return;
-    UIView *ind = MKFindIndicator(bid);
+    UIView *ind = MKFindIndicatorForIcon(bid, (UIView *)iv);
     if (!ind) return;
     UIView *container = MKContainerForIconView((UIView *)iv);
     UIView *overlay = MKOverlayForContainer(container);
@@ -816,10 +859,13 @@ static void MKRepositionIndicator(NSString *bid, SBIconView *iv, MKConfig *cfg) 
 //   图标位置在页内固定, 不随滚动/卸载变化 → 缓存值对离屏页永久有效, 切模式时可原地重画。
 static void MKCacheGeoForBid(NSString *bid, SBIconView *iv, UIView *overlay, MKConfig *cfg, BOOL persist) {
     if (!bid || !iv || !overlay || !cfg) return;
+    // v2.0.66.160: 按实例键落库(Dock 实例 "<bid>#dock" / 主屏/文件夹 bid) —— 同 bid 两实例几何、
+    //   分区、模式缓存必须各存一份, 否则迁移/离屏重画会用另一实例的几何与模式(混搭下直接错模式)。
+    NSString *mkGeoKey = MKIndicatorKeyForIconView(bid, (UIView *)iv);
     if (!sBidToMode) sBidToMode = [NSMutableDictionary dictionary];
-    sBidToMode[bid] = @(MKLocationModeForIconView((UIView *)iv)); // v2.0.66.121: 离屏几何缓存同时记分区模式
+    sBidToMode[mkGeoKey] = @(MKLocationModeForIconView((UIView *)iv)); // v2.0.66.121: 离屏几何缓存同时记分区模式
     if (!sBidToSection) sBidToSection = [NSMutableDictionary dictionary];
-    sBidToSection[bid] = @(MKSectionForIconView((UIView *)iv));   // v2.0.66.127: 记分区(稳定), 供切模式时按新子键重算模式
+    sBidToSection[mkGeoKey] = @(MKSectionForIconView((UIView *)iv));   // v2.0.66.127: 记分区(稳定), 供切模式时按新子键重算模式
     // 角标: base 视图在 overlay 坐标系下的矩形(预扩 MKBadgeFrameExtra 之前) + rc
     UIView *base = MKBadgeBaseView((UIView *)iv);
     CGRect r;
@@ -827,10 +873,10 @@ static void MKCacheGeoForBid(NSString *bid, SBIconView *iv, UIView *overlay, MKC
     else { CGFloat side = MIN(iv.bounds.size.width, iv.bounds.size.height); r = [overlay convertRect:CGRectMake(0,0,side,side) fromView:(UIView *)iv]; }
     if (!CGRectIsEmpty(r)) {
         if (!sBidToBadgeR) sBidToBadgeR = [NSMutableDictionary dictionary];
-        sBidToBadgeR[bid] = [NSValue valueWithCGRect:r];
+        sBidToBadgeR[mkGeoKey] = [NSValue valueWithCGRect:r];
         CGFloat rc = MKIconCornerRadius((UIView *)iv);
         if (!sBidToBadgeRC) sBidToBadgeRC = [NSMutableDictionary dictionary];
-        sBidToBadgeRC[bid] = @(rc);
+        sBidToBadgeRC[mkGeoKey] = @(rc);
     }
     // 替换: label 矩形(无 label 时用 iv.bounds 派生, 与 MKIndicatorFrameInOverlay 同逻辑)
     UIView *label = MKGetCachedLabel(iv);
@@ -839,7 +885,7 @@ static void MKCacheGeoForBid(NSString *bid, SBIconView *iv, UIView *overlay, MKC
     else { rr = [overlay convertRect:iv.bounds fromView:iv]; rr = CGRectMake(CGRectGetMidX(rr)-20.0f, CGRectGetMaxY(rr)+2.0f, 40.0f, 14.0f); }
     if (!CGRectIsEmpty(rr)) {
         if (!sBidToReplaceR) sBidToReplaceR = [NSMutableDictionary dictionary];
-        sBidToReplaceR[bid] = [NSValue valueWithCGRect:rr];
+        sBidToReplaceR[mkGeoKey] = [NSValue valueWithCGRect:rr];
     }
     // v2.0.66.130: persist=NO 时只写内存缓存、不调度落盘 —— 供文件夹指示器(__folder__%p 指针键)使用:
     //   指针键跨 respring 会变, 落盘后指针复用会撞库(旧模式/旧几何套到新文件夹上)。文件夹图标位置
@@ -1190,7 +1236,8 @@ static NSString *MKGetCachedBid(SBIconView *iv) {
         // icon 变了 → 清除所有缓存 + 移除旧指示器
         // v1.6.60: 同步清掉注册表里这个视图的旧 bid 条目（避免回收复用后旧 bid 仍指向它）
         NSString *oldBid = objc_getAssociatedObject(iv, &kMKBidKey);
-        if (oldBid && sBidToIconView) [sBidToIconView removeObjectForKey:oldBid];
+        // v2.0.66.160: 只清仍指向本视图的条目 —— 注册表现在可能已指向同 bid 的另一分区实例(Dock/主屏)。
+        if (oldBid && sBidToIconView && [sBidToIconView objectForKey:oldBid] == iv) [sBidToIconView removeObjectForKey:oldBid];
         // v1.6.99: 回收复用时清掉旧 label 自身残留的 kMKLabelBidKey 关联。
         // 否则 label 视图对象跨 icon 复用会保留上一个运行中 App 的 bid，导致后续
         // 该 view 显示非运行中 App 时，setHidden: 被 hook 误判成「旧 App 仍需藏名」
@@ -2594,7 +2641,8 @@ static CGRect sDockFrame = {{0,0},{0,0}}; // 编译期常量初始化(不能用 
 static void MKUpdateDockFrame(void) {
     @try {
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            UIView *dock = MKFindDescendantView(w, @"SBDockIconListView");
+            UIView *dock = MKFindDescendantView(w, @"SBFloatingDockIconListView");
+            if (!dock) dock = MKFindDescendantView(w, @"SBDockIconListView");
             if (!dock) dock = MKFindDescendantView(w, @"SBDockView");
             if (dock) { sDockFrame = [dock convertRect:dock.bounds toView:nil]; return; }
         }
@@ -3492,7 +3540,7 @@ static void MKUpdate(SBIconView *self) {
                 MKUnlockRestore();  // v2.0.66.32: 即时 un-hide(原生携带)
                 return;  // 翻闸后直接返回，避免下面正常流程立即硬显示当前图标
             } else {
-                UIView *ind = MKFindIndicator(MKGetCachedBid(self));
+                UIView *ind = MKFindIndicatorForIcon(MKGetCachedBid(self), (UIView *)self);
                 if (ind) ind.hidden = YES;
                 return;
             }
@@ -3544,7 +3592,7 @@ static void MKUpdate(SBIconView *self) {
             UIView *fContainer = MKContainerForIconView((UIView *)self);
             // v2.0.66.34-perf: 零分配版——class_getName() 直接拿 C 字符串，省掉每次 MKUpdate 的 NSString 分配。
             const char *fContainerCls = fContainer ? class_getName([fContainer class]) : "";
-            BOOL fIsHomeOrDock = (strcmp(fContainerCls, "SBIconScrollView") == 0) || (strncmp(fContainerCls, "SBDock", 5) == 0);
+            BOOL fIsHomeOrDock = (strcmp(fContainerCls, "SBIconScrollView") == 0) || MKClassNameIsDock(fContainerCls);
             if (!fIsHomeOrDock) {
                 
                 return;
@@ -3719,7 +3767,12 @@ static void MKUpdate(SBIconView *self) {
         // 不依赖窗口遍历，文件夹/滚动/转场等活跃态下也能可靠刷新。
         if (bundleID && [self isKindOfClass:MKSBIconViewClass()]) {
             if (!sBidToIconView) sBidToIconView = [NSMapTable strongToWeakObjectsMapTable];
-            [sBidToIconView setObject:self forKey:bundleID];
+            // v2.0.66.160: 同一 bid 可同时在主屏与悬浮 Dock 最近使用出现 —— 注册表每 bid 只留
+            //   规范实例(在窗的非 Dock 实例优先); Dock 实例不覆盖在线的主屏实例。
+            SBIconView *mkPrevReg = MKSafeWeakIconViewForBid(bundleID);
+            BOOL mkKeepPrev = (mkPrevReg && mkPrevReg != self
+                               && MKSectionForIconView((UIView *)self) == MKSectionDock);
+            if (!mkKeepPrev) [sBidToIconView setObject:self forKey:bundleID];
         }
         // v1.6.59: 滚动中不再一律跳过创建（v1.6.57/58 因此导致后台 App 永久零指示器）。
         // 改为：滚动中仅为「运行中+后台+尚无指示器」的 App 即时补建；其余（前台/文件夹/非运行）仍跳过以防 churn。
@@ -3727,7 +3780,7 @@ static void MKUpdate(SBIconView *self) {
         // 即使当时仍在滚动也会落点创建，不再依赖翻停重试。
         BOOL running = MKIsAppRunning(bundleID);
         BOOL isForeground = MKIsForeground(bundleID);
-        UIView *existingIndicator = MKFindIndicator(bundleID);
+        UIView *existingIndicator = MKFindIndicatorForIcon(bundleID, (UIView *)self);
         // v2.0.46: 逐帧 overlay(父) 可见性不变量 + 解锁 gate-flip 一次性淡入
         // 根治「解锁后指示器消失」（recycle 竞态）；并在 0.7s 闸门翻 NO 的瞬间触发一次
         // alpha 0→1 淡入，使解锁指示器柔和出现。关键：淡入与 reveal 同源（同一帧翻转触发），
@@ -3749,7 +3802,8 @@ static void MKUpdate(SBIconView *self) {
                 if (sFolderClosing && mkCont) {
                     NSString *mkContCls = NSStringFromClass([mkCont class]);
                     BOOL mkIsHomeOrDock = [mkContCls isEqualToString:@"SBIconScrollView"]
-                                          || [mkContCls hasPrefix:@"SBDock"];
+                                          || [mkContCls hasPrefix:@"SBDock"]
+                                          || [mkContCls hasPrefix:@"SBFloatingDock"];
                     mkInFolderLive = !mkIsHomeOrDock;
                 }
                 // v2.0.66.32: 移除 (mkNow - sLockAt <= 0.7) 锁后宽限 —— 解锁信号一到(sLocked=NO)
@@ -3867,7 +3921,8 @@ static void MKUpdate(SBIconView *self) {
         if (!running || isForeground) {
             
             // ── App 不在运行 / 在前台 → 移除指示器，恢复名字 ──
-            if (indicator) MKRemoveIndicatorForBid(bundleID);
+            // v2.0.66.160: 任一实例存在即撤 bid 全部实例(含 Dock "#dock" 键), 防另一分区残留。
+            if (indicator || MKHasAnyIndicatorForBid(bundleID)) MKRemoveIndicatorForBid(bundleID);
             MKRestoreExtraHidden((UIView *)self); // v2.0.66.140: 随名字一起藏的 β点/子 label 一起还(原 MKRestoreBetaOrphan)
             // ★ v2.0.66.90 (B2): 这是【每个非运行/前台图标每次 MKUpdate 必经】的复显路径 ——
             //   关文件夹触发 MKRefreshSubviews(主屏) 时全屏图标都会走到这里, 是闪名的主路径之一。
@@ -3957,7 +4012,9 @@ static void MKUpdate(SBIconView *self) {
         MKCacheGeoForBid(bundleID, self, overlay, cfg, YES);   // v2.0.66.103: 图标可见时刷新几何缓存(离屏页切模式即时重画用)
 
         // v1.6.64: 统一用「按 bid 索引的 overlay 指示器」作为唯一真相来源（替代旧的 self 子视图关联）。
-        indicator = MKFindIndicator(bundleID);
+        // v2.0.66.160: 改按【实例键】查询 —— 悬浮 Dock 最近使用实例用 "<bid>#dock", 与主屏实例各持一份。
+        NSString *mkIndKey = MKIndicatorKeyForIconView(bundleID, (UIView *)self);
+        indicator = [sBidToIndicator objectForKey:mkIndKey];
 
         if (!indicator) {
             indicator = [[MKIndicatorDotView alloc] initWithFrame:indicatorFrame];
@@ -3989,7 +4046,7 @@ static void MKUpdate(SBIconView *self) {
                 indicator.alpha = 0.0f;
                 [overlay addSubview:indicator];
                 if (!sBidToIndicator) sBidToIndicator = [NSMapTable strongToStrongObjectsMapTable];
-                [sBidToIndicator setObject:indicator forKey:bundleID];
+                [sBidToIndicator setObject:indicator forKey:mkIndKey];
                 if (sHiddenBids && MKHideNamesForView((UIView*)self)) [sHiddenBids addObject:bundleID]; // v1.6.85: 标记此 bid 名字必须隐藏
                 CGFloat finalAlpha = cfg.opacity;
                 
@@ -3999,7 +4056,7 @@ static void MKUpdate(SBIconView *self) {
             } else {
                 [overlay addSubview:indicator];
                 if (!sBidToIndicator) sBidToIndicator = [NSMapTable strongToStrongObjectsMapTable];
-                [sBidToIndicator setObject:indicator forKey:bundleID];
+                [sBidToIndicator setObject:indicator forKey:mkIndKey];
                 if (sHiddenBids && MKHideNamesForView((UIView*)self)) [sHiddenBids addObject:bundleID]; // v1.6.85: 标记此 bid 名字必须隐藏
             }
             [overlay bringSubviewToFront:indicator];  // v1.6.71: 确保指示器在文件夹 overlay 顶层（z-order）
@@ -4201,7 +4258,10 @@ static NSDictionary *MKLiveIconViewsByBid(void) {
             [stack removeLastObject];
             if ([cur isKindOfClass:MKSBIconViewClass()]) {
                 NSString *b = MKGetCachedBid((SBIconView *)cur);
-                if (b.length && !map[b]) map[b] = cur;
+                if (b.length) {
+                    NSString *mkLiveKey = MKIndicatorKeyForIconView(b, cur);
+                    if (!map[mkLiveKey]) map[mkLiveKey] = cur;
+                }
             }
             [stack addObjectsFromArray:cur.subviews];
         }
@@ -4342,13 +4402,14 @@ static void MKRefreshIconForBundleID(NSString *bid) {
         if (regView) {
             NSString *regBid = MKGetCachedBid(regView);
             if (regBid && [regBid isEqualToString:bid]) {
-                
                 MKUpdate(regView);
-                return;
             }
         }
-        // 兜底：原窗口遍历（兼容视图尚未入注册表 / 注册表条目已弱引用失效的情况）
-        NSArray *windows = [UIApplication sharedApplication].windows;
+        // v2.0.66.160: 🔴 同一 App 可同时在主屏与悬浮 Dock 最近使用出现(同 bid 两个实例)。注册表
+        //   每 bid 只存规范实例 → 不能命中即 return(否则另一分区实例永远收不到状态刷新: Dock 有角标,
+        //   主屏空白无替换圆点)。照常扫窗补齐其余同 bid 实例: 遍历入口用 MKIconRootWindows(官方
+        //   windows 不全), 跳过已刷新的 regView 避免同帧重复 MKUpdate。
+        NSArray *windows = MKIconRootWindows();
         int walked = 0;
         for (UIWindow *window in windows) {
             NSMutableArray *stack = [NSMutableArray arrayWithObject:window];
@@ -4357,10 +4418,12 @@ static void MKRefreshIconForBundleID(NSString *bid) {
                 [stack removeLastObject];
                 if ([current isKindOfClass:MKSBIconViewClass()]) {
                     SBIconView *iv = (SBIconView *)current;
-                    NSString *ivBid = MKGetCachedBid(iv);
-                    if (ivBid && [ivBid isEqualToString:bid]) {
-                        walked++;
-                        MKUpdate(iv);
+                    if (iv != regView) {
+                        NSString *ivBid = MKGetCachedBid(iv);
+                        if (ivBid && [ivBid isEqualToString:bid]) {
+                            walked++;
+                            MKUpdate(iv);
+                        }
                     }
                 }
                 for (UIView *child in current.subviews) {
@@ -4810,7 +4873,8 @@ static NSDictionary *MKBidToIconViewUnderOverlay(UIView *ov) {
                 id fIcon = [iv icon];
                 if (fIcon) key = [NSString stringWithFormat:@"__folder__%p", fIcon];
             } else {
-                key = MKGetCachedBid(iv);
+                // v2.0.66.160: 与 sBidToIndicator 同键口径(Dock 实例带 "#dock"), 否则同 bid 两实例互撞。
+                key = MKIndicatorKeyForIconView(MKGetCachedBid(iv), (UIView *)iv);
             }
             if (key.length && !map[key]) map[key] = iv;
         }
@@ -4923,7 +4987,10 @@ static void MKRehideNamesForModeSwitch(void) {
         NSArray *bids = [[sBidToIndicator keyEnumerator] allObjects];
         for (NSString *bid in bids) {
             if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-            if (!MKIsAppRunning(bid)) continue;   // 只藏运行中的(文件夹合成 key __folder__%p 亦被此过滤)
+            // v2.0.66.160: 键可能是 "<bid>#dock"(悬浮 Dock 实例) —— App 级查询/藏名用 plain bid,
+            //   liveMap 与模式缓存用实例键。
+            NSString *mkPlainBid = MKPlainBidFromIndicatorKey(bid);
+            if (!MKIsAppRunning(mkPlainBid)) continue;   // 只藏运行中的(文件夹合成 key __folder__%p 亦被此过滤)
             SBIconView *iv = [liveMap objectForKey:bid];   // 活树强引用, 非弱表
             // v2.0.66.121: 逐 icon 判据 —— 仅该 bid 所属分区模式为替换才重藏名。
             // v2.0.66.131: live iv 走实时分区; 无 live iv 走缓存 sBidToMode
@@ -4931,12 +4998,12 @@ static void MKRehideNamesForModeSwitch(void) {
             MKLocationMode mode = iv ? MKLocationModeForIconView((UIView *)iv)
                                      : MKLocationModeForBid(bid);
             if (mode != MKLocationReplace) continue;   // 非替换分区, 名字交还系统
-            [sHiddenBids addObject:bid];          // (a) 权威补登(不依赖 iv)
+            [sHiddenBids addObject:mkPlainBid];          // (a) 权威补登(不依赖 iv)
             // (b) 主动藏已可见 label —— 仅对树上的 live iv 操作
             if (!iv) continue;
             UIView *lbl = MKGetCachedLabel(iv);
             if (lbl) {
-                MKHideLabelView(lbl, bid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);   // .90 清 opaque / .131 种回关联键, 均收敛入 helper
+                MKHideLabelView(lbl, mkPlainBid, MKHideOptAlpha | MKHideOptOpaque | MKHideOptAssoc);   // .90 清 opaque / .131 种回关联键, 均收敛入 helper
             }
         }
     });
@@ -5057,12 +5124,14 @@ static void MKPrefsChangedCallback(CFNotificationCenterRef center, void *observe
             if (sBidToSection)    for (NSString *b in [[sBidToSection keyEnumerator] allObjects])     if (![migBids containsObject:b]) [migBids addObject:b];
             for (NSString *bid in migBids) {
                 MKSection sec = MKSectionHome;
-                // v2.0.66.131 (P0): 统一弱表取值入口(三重存活校验), 失败照旧走缓存分区兜底
-                UIView *iv = MKSafeWeakIconViewForBid(bid);
-                if (iv) {
-                    sec = MKSectionForIconView(iv);                  // live 实时分区(最准)
-                } else if (sBidToSection && sBidToSection[bid]) {
-                    sec = (MKSection)[sBidToSection[bid] integerValue];  // 兜底: 缓存分区(稳定)
+                // v2.0.66.160: 键可能是 "<bid>#dock" —— 缓存分区优先(稳定且按实例落库);
+                //   弱表每 bid 只存规范实例(主屏优先), 对 Dock 键反查必落空、对主屏键也可能反查到
+                //   同 bid 的另一分区实例 → 用实时分区会写错分区。无缓存时才退回弱表。
+                if (sBidToSection && sBidToSection[bid]) {
+                    sec = (MKSection)[sBidToSection[bid] integerValue];
+                } else {
+                    UIView *iv = MKSafeWeakIconViewForBid(MKPlainBidFromIndicatorKey(bid));
+                    if (iv) sec = MKSectionForIconView(iv);
                 }
                 MKLocationMode m;
                 if (migCfg.locationMode != MKLocationMixed) m = migCfg.locationMode;
@@ -5217,7 +5286,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
             // 改判据：只要该 App 仍在后台运行（名字本就该被圆点替代），无论指示器对象
             // 此刻在否都强制保留隐藏。与 v1.6.96 "sHiddenBids 权威"不变量一致；
             // 关闭后主屏图标 MKUpdate 会接管重显指示器，名字继续由藏名规则压制。
-            if (bid2 && MKHideNamesForView((UIView*)self) && (MKFindIndicator(bid2) || (MKIsAppRunning(bid2) && !MKIsForeground(bid2))) && MKHideNames()) {
+            if (bid2 && MKHideNamesForView((UIView*)self) && (MKFindIndicatorForIcon(bid2, (UIView *)self) || (MKIsAppRunning(bid2) && !MKIsForeground(bid2))) && MKHideNames()) {
                 MKHideLabelView(label, nil, MKHideOptAlpha | MKHideOptOpaque);
             } else if (!MKHideNames()) {
                 // v2.0.66.87 (B2): 角标模式 —— 交还系统, 仅条件恢复(见 MKRestoreLabelIfOurs)。
@@ -5349,7 +5418,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
 
     BOOL running = MKIsAppRunning(bid);
     BOOL isForeground = MKIsForeground(bid);
-    UIView *indicator = MKFindIndicator(bid);
+    UIView *indicator = MKFindIndicatorForIcon(bid, (UIView *)self);
 
     // v1.6.84: 主动式堵窗——根治"label 与圆点重叠"残留 race。
     // 根因：%orig(L2393) 内部 SpringBoard 会把 label 复显(alpha=1,hidden=NO)，
@@ -5467,7 +5536,7 @@ static void MKRespringCallback(CFNotificationCenterRef center, void *observer,
                                    dispatch_get_main_queue(), ^{
                         SBIconView *mkStrong = mkWeakSelf;
                         if (!mkStrong) return;                   // 视图已释放 → 交给正常刷新路径
-                        if (MKFindIndicator(selfBid)) return;   // 300ms 回调已建好 → 无需兜底
+                        if (MKFindIndicatorForIcon(selfBid, (UIView *)mkStrong)) return;   // 300ms 回调已建好(本实例) → 无需兜底
                         if ([MKGetCachedBid(mkStrong) isEqualToString:selfBid])
                             MKUpdate(mkStrong);
                     });
@@ -6124,7 +6193,8 @@ static void MKRefreshFolderIcons(void) {
         for (UIWindow *w in wins) {
             UIView *home = MKFindDescendantView(w, @"SBIconScrollView");
             if (home) { sawHome = YES; total += MKUpdateFolderIconsUnder(home, ivCls); }
-            UIView *dock = MKFindDescendantView(w, @"SBDockIconListView");
+            UIView *dock = MKFindDescendantView(w, @"SBFloatingDockIconListView");
+            if (!dock) dock = MKFindDescendantView(w, @"SBDockIconListView");
             if (!dock) dock = MKFindDescendantView(w, @"SBDockView");
             if (dock) total += MKUpdateFolderIconsUnder(dock, ivCls);
         }
