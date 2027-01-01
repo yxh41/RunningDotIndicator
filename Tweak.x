@@ -211,6 +211,7 @@ static void MKArmFolderCloseGuard(void);  // v2.0.8: 关闭保护(缩回动画�
 static BOOL MKContainerIsFolderInner(UIView *cont);
 static void MKHideNonFolderOverlaysForFolder(void);
 static void MKRestoreNonFolderOverlays(void);
+static void MKPruneStaleDockOverlayIndicators(void); // v2.0.66.161: Dock overlay 实例去重
 
 // v2.0.66.132 (P1-lite): 藏名写入【唯一入口】—— 判据逻辑一字不动, 只把散落全工程的
 //   hidden/alpha/layer.opacity/opaque/assoc/removeAllAnimations 写入组合收敛到本函数。
@@ -4381,6 +4382,7 @@ static void MKRefreshAllIconsNow(void) {
                 }
             }
         }
+        MKPruneStaleDockOverlayIndicators(); // v2.0.66.161: Dock 实例去重/陈旧键回收(稳态)
     });
 }
 
@@ -4883,6 +4885,86 @@ static NSDictionary *MKBidToIconViewUnderOverlay(UIView *ov) {
     return map;
 }
 
+// v2.0.66.161: Dock overlay 实例级去重 + 陈旧指示器回收
+// 场景: 悬浮 Dock「最近使用」槽位轮换、或同 bid 主屏/Dock 两实例并存时,
+//   overlay 上可能同时留有两枚 kDotTag 视图(一枚停在旧槽位坐标/旧 AutoIcon 主色,
+//   其键仍留在 sBidToIndicator; 重开 App 后两枚都被刷成固定色 → 双弧/双条不消失)。
+// 判据(保守 Dock-only):
+//   ① 只扫 Dock 容器(sContainerToOverlay 中类名 MKClassNameIsDock)的 overlay;
+//   ② 每枚 kDotTag 视图的关联键须能映射到该 overlay 容器的 live 图标实例键
+//      (精确键, 或 bid ↔ bid#dock 旧口径互换); __folder__ 合成键跳过;
+//   ③ 同一 live 实例键多枚视图时, 优先保留 sBidToIndicator 以该键登记的那枚,
+//      否则保留 frame 最接近当前几何的一枚; 其余连视图带 map 键一起撤。
+// 🔴 不动 sHiddenBids / sHiddenLabelToBid(跨实例共享藏名权威), 不写任何 label 属性。
+static void MKPruneStaleDockOverlayIndicators(void) {
+    if (!sBidToIndicator || !sContainerToOverlay) return;
+    if (sLocked || sUnlockFading || sFolderOpen || sFolderShown || sFolderClosing || sScrolling) return;
+    MKConfig *cfg = [MKConfig sharedConfig];
+    if (!cfg) return;
+    NSArray *conts = [[sContainerToOverlay keyEnumerator] allObjects];
+    for (UIView *cont in conts) {
+        if (![cont isKindOfClass:[UIView class]]) continue;
+        char cn[128] = {0};
+        strncpy(cn, object_getClassName(cont), sizeof(cn) - 1);
+        if (!MKClassNameIsDock(cn)) continue;
+        UIView *ov = [sContainerToOverlay objectForKey:cont];
+        if (!ov || !ov.window) continue;
+        NSDictionary *live = MKBidToIconViewUnderOverlay(ov);
+        if (!live.count) continue;
+        NSMutableArray *views = [NSMutableArray array];
+        for (UIView *sub in ov.subviews) {
+            if (sub.tag == kDotTag) [views addObject:sub];
+        }
+        if (views.count <= 1) continue;
+        NSMutableDictionary<NSString*, NSMutableArray<UIView*> *> *groups = [NSMutableDictionary dictionary];
+        NSMutableArray<UIView*> *stale = [NSMutableArray array];
+        for (UIView *ind in views) {
+            NSString *key = (NSString *)objc_getAssociatedObject(ind, &kMKIndicatorBidKey);
+            if (![key isKindOfClass:[NSString class]] || key.length == 0) { [stale addObject:ind]; continue; }
+            if ([key hasPrefix:@"__folder__"]) continue;
+            NSString *liveKey = nil;
+            if (live[key]) liveKey = key;
+            else if ([key hasSuffix:@"#dock"]) {
+                NSString *plain = MKPlainBidFromIndicatorKey(key);
+                if (live[plain]) liveKey = plain;
+            } else {
+                NSString *dockKey = [key stringByAppendingString:@"#dock"];
+                if (live[dockKey]) liveKey = dockKey;
+            }
+            if (!liveKey) { [stale addObject:ind]; continue; }
+            NSMutableArray *g = groups[liveKey];
+            if (!g) { g = [NSMutableArray array]; groups[liveKey] = g; }
+            [g addObject:ind];
+        }
+        for (NSString *liveKey in groups) {
+            NSArray *g = groups[liveKey];
+            if (g.count <= 1) continue;
+            UIView *keep = [sBidToIndicator objectForKey:liveKey];
+            if (![g containsObject:keep]) {
+                SBIconView *iv = live[liveKey];
+                CGRect expect = MKIndicatorFrameInOverlay(iv, ov, cfg);
+                CGFloat best = CGFLOAT_MAX;
+                for (UIView *cand in g) {
+                    CGRect f = cand.frame;
+                    CGFloat d = fabs(f.origin.x - expect.origin.x) + fabs(f.origin.y - expect.origin.y);
+                    if (d < best) { best = d; keep = cand; }
+                }
+            }
+            for (UIView *ind in g) {
+                if (ind == keep) continue;
+                [ind removeFromSuperview];
+                NSString *k = (NSString *)objc_getAssociatedObject(ind, &kMKIndicatorBidKey);
+                if (k && [sBidToIndicator objectForKey:k] == ind) [sBidToIndicator removeObjectForKey:k];
+            }
+        }
+        for (UIView *ind in stale) {
+            [ind removeFromSuperview];
+            NSString *k = (NSString *)objc_getAssociatedObject(ind, &kMKIndicatorBidKey);
+            if (k && [sBidToIndicator objectForKey:k] == ind) [sBidToIndicator removeObjectForKey:k];
+        }
+    }
+}
+
 // ────────────────────────────────────────────────────────────────────
 // v2.0.66.97 (D) 跨模式「原地迁移」—— 取代 .92 的「全删 + 窗口 BFS 重建」
 // ────────────────────────────────────────────────────────────────────
@@ -5193,6 +5275,9 @@ static void MKPrefsChangedCallback(CFNotificationCenterRef center, void *observe
             UIView *ind = [sBidToIndicator objectForKey:bid];
             if (![ind isKindOfClass:[MKIndicatorDotView class]]) continue;
             [(MKIndicatorDotView *)ind setBadgeCorner:cfg.badgeCorner];
+            // v2.0.66.161: 同模式改色 AutoIcon → 固定色时清掉旧 per-icon 主色(旧对象否则永不变色)
+            MKIndicatorDotView *mkColorDot = (MKIndicatorDotView *)ind;
+            if (cfg.colorMode != MKColorModeAutoIcon && mkColorDot.indicatorColor) mkColorDot.indicatorColor = nil;
             // v2.0.66.130: 同模式参数变更也要同步 alpha —— applyConfig(唯一设 self.alpha=cfg.opacity 处)
             //   只在创建/切模式/迁移调用, 拖「不透明度」滑块(模式不变)走本循环时无 alpha 更新 →
             //   已存在指示器保持旧透明度, 直到切模式/respring/重建才变。与 setBadgeCorner 同层级(覆盖所有
