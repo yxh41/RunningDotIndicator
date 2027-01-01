@@ -67,6 +67,9 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
 
 - (void)applyConfig {
     MKConfig *cfg = [MKConfig sharedConfig];
+    // v2.0.66.161: AutoIcon → 固定色时清掉旧 per-icon 主色 —— drawRect 取色是
+    //   self.indicatorColor ?: cfg.color, 旧色不清会永久盖住新固定色, 直到视图重建。
+    if (cfg.colorMode != MKColorModeAutoIcon && self.indicatorColor) self.indicatorColor = nil;
     self.alpha = cfg.opacity;
     [self setNeedsDisplay];
 }
