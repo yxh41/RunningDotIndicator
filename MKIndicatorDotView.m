@@ -107,8 +107,6 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
     //   故一次性做成可调滑块并把默认设为 90, 终结「改死值 → 推送 → 装包 → 再改」的循环。
     //   实现是沿曲线两端等量裁剪(见 MKBezierSub), 曲率不变 → 依旧贴合图标圆角。
     if (self.mkLocationMode == MKLocationBadge) {
-        // v2.0.66.105: 线宽随预览同构缩放 52/60 —— 原不缩放会让桌面弧线比预览粗 15%, 显得"重、不贴"
-        CGFloat t = cfg.badgeThickness * (52.0f / 60.0f);
         CGFloat inset = cfg.badgeInset;
         if (inset < 0) inset = 0; else if (inset > 12.0f) inset = 12.0f;
         // v2.0.66.83: frame 四周各扩了 MKBadgeFrameExtra，W/H 必须扣掉扩边换算回图标实际尺寸
@@ -116,18 +114,31 @@ static void MKBezierSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[
         CGFloat H = rect.size.height - 2 * MKBadgeFrameExtra;
         if (W < 1) W = rect.size.width;
         if (H < 1) H = rect.size.height;
-        CGFloat rc = self.iconCornerRadius;
-        // v2.0.66.105: 兜底比例改 12/60(=0.2), 与 Tweak.x 的 MKBadgeCornerRatio、预览 kIconRadius=12
+        // v2.0.66.159: 🔴 悬浮 Dock 开「最近使用」后图标被系统缩小, 角标必须跟着图标当前显示尺寸缩。
+        //   原实现两处都按 60pt 图标口径写死: ① 线宽/inset 缩放因子恒为 52/60; ② rc 取
+        //   self.iconCornerRadius(创建那一刻按未缩放的 base.bounds 算的 12pt; 若图标是 transform
+        //   缩放则 bounds 根本不变, 重算也还是 12) → 弧线跨距/弧长/线宽恒为原值(用户实机:
+        //   「悬浮 Dock 6 个图标缩小, 角标还是显示原来大小」)。
+        //   修法: 基准边长改取【当前显示边长】dim(= MIN(W,H), 来自 overlay convertRect 后的
+        //   图标 rect, 已含 transform 缩放); 线宽/inset 再乘 dim/60(仅向下缩, ≥60pt 维持原值
+        //   不回归大图标); rc 实时按 dim × 12/60 算(与 Tweak.x MKBadgeCornerRatio 同构)。
+        //   dim=60 时 scale=52/60、rc=12 —— 与 .158 逐像素等价(主屏 60pt 图标零回归)。
+        CGFloat dim = MIN(W, H);
+        CGFloat scale = (52.0f / 60.0f);
+        if (dim < 60.0f) scale *= dim / 60.0f;
+        // v2.0.66.105: 线宽随预览同构缩放 52/60 —— 原不缩放会让桌面弧线比预览粗 15%, 显得"重、不贴"
+        CGFloat t = cfg.badgeThickness * scale;
+        // v2.0.66.105: 圆角比例 12/60(=0.2), 与 Tweak.x 的 MKBadgeCornerRatio、预览 kIconRadius=12
         //   绝对对齐。原 12/52 让 60pt 图标 rc≈13.85 比预览 rc=12 大 → 弧线更平; 0.2 使标准图标 rc=12 同曲率。
-        if (rc <= 0) rc = MIN(W, H) * MKDotCornerRatio;
+        CGFloat rc = dim * MKDotCornerRatio;
         // 钳位：弧线端点沿边跨度 rc 不得越过半边中点，否则两端自相交（极小图标兜底）
-        CGFloat halfMin = MIN(W, H) * 0.5f;
+        CGFloat halfMin = dim * 0.5f;
         if (halfMin > 0 && rc > halfMin) rc = halfMin;
         if (rc <= 0) return;
 
         // inset：沿 45° 对角单位向量平移整段弧线（形状恒为原样，不随距离变形）
         // v2.0.66.105: inset 随预览同构缩放 52/60 —— 否则桌面比预览外移多 15%, 弧线"离开"角不够贴
-        CGFloat ss = inset * (52.0f / 60.0f) * 0.70710678f;        // 1/√2
+        CGFloat ss = inset * scale * 0.70710678f;        // 1/√2
         // 图标原点在 view 坐标 = (extra, extra)，再按所选角落方向外移
         CGFloat ox = MKBadgeFrameExtra, oy = MKBadgeFrameExtra;
         switch (self.badgeCorner) {
