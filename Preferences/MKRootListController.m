@@ -91,6 +91,12 @@ static const CGFloat kLabelAreaH = 14.0f; // 图标下方名称区域典型高�
 @property (nonatomic, assign) BOOL      heroAnimated;     // 入场动画只播一次
 // v2.0.66.117: 滑块行的实际行高缓存(indexPath → 78)。见 -tableView:heightForRowAtIndexPath:
 @property (nonatomic, strong) NSMutableDictionary *rowHeights;
+// v2.0.66.164: refreshHero 缓存 —— 拖滑块时本函数每 tick 进一次, 颜色/文案/重排都按输入指纹跳过。
+@property (nonatomic, copy)   NSString *mkHeroColorKey;      // 颜色输入指纹(custom|preset)
+@property (nonatomic, strong) UIColor  *mkHeroColor;         // 解析缓存(指针复用 = 未变)
+@property (nonatomic, strong) UIColor  *mkAppliedColor;      // 已写进视图的颜色
+@property (nonatomic, copy)   NSString *mkCaptionKey;        // 标题/副标题输入指纹
+@property (nonatomic, assign) CFAbsoluteTime mkLastChromeTS; // layoutHeroChrome 节流时戳
 @end
 
 @implementation MKRootListController
@@ -492,9 +498,15 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:cp[0]];
     [p addCurveToPoint:cp[3] controlPoint1:cp[1] controlPoint2:cp[2]];
+    // v2.0.66.164: previewBadge 是独立 CAShapeLayer(非 UIView 的 backing layer) —— 直接写
+    //   frame/path/lineWidth 会被 CATransaction 隐式 0.25s 动画接管: 拖角标滑块时预览弧线慢半拍,
+    //   且每 tick 新起一个动画。禁掉动作, 立即跟手。
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.previewBadge.frame     = self.previewIcon.superview.bounds;
     self.previewBadge.path      = p.CGPath;
     self.previewBadge.lineWidth = tt;
+    [CATransaction commit];
 
     // 名称占回图标下方（角标模式不藏名）
     self.previewName.frame = CGRectMake(ic.origin.x - 6.0f, CGRectGetMaxY(ic) + 3.0f,
@@ -502,7 +514,10 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
 }
 
 // 头图内子视图排版：图标(左) + 指示器(图标下居中) + 标题/副标题(右)，与 v1.6.18 一致
-- (void)layoutHero {
+// v2.0.66.164: layoutHero 拆两半 —— Chrome(卡片/内容层/标题几何, 含可见行扫描) 与
+//   updateIndicatorFrame。refreshHero(拖滑块每 tick)只按 ~16ms 节流跑 Chrome, 指示器几何
+//   仍每 tick 算; viewDidLayoutSubviews 照旧走 layoutHero 全量(不节流)。
+- (void)layoutHeroChrome {
     if (!self.heroView) return;
     CGFloat W = self.heroView.bounds.size.width;
     if (W < 1) W = (self.view.bounds.size.width > 0) ? self.view.bounds.size.width : 320.0f;
@@ -538,6 +553,11 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
     CGRect t2 = CGRectMake(leftW, 72, W - leftW - kHeroPad, 18);
     self.previewTitle.frame   = t1;
     self.previewCaption.frame = t2;
+}
+
+- (void)layoutHero {
+    if (!self.heroView) return;
+    [self layoutHeroChrome];
     [self updateIndicatorFrame];
 }
 
@@ -548,49 +568,94 @@ static void MKPvSub(const CGPoint p[4], CGFloat t0, CGFloat t1, CGPoint out[4]) 
         if (!self.heroView) return;
 
         NSString *custom = [self readValueForKey:@"customColor" default:@"" expectedClass:[NSString class]];
-        // v2.0.66.148: 自定义色无效 → 退回预设色, 与 Tweak 实际显示一致
-        UIColor *col = (custom.length > 0) ? MKColorFromHex(custom) : nil;
-        if (!col) col = MKColorFromHex([self readValueForKey:@"color" default:@"#34C759" expectedClass:[NSString class]]);
-        if (!col) col = [UIColor systemGreenColor];
+        NSString *preset = [self readValueForKey:@"color" default:@"#34C759" expectedClass:[NSString class]];
+        // v2.0.66.164: 拖滑块时本函数每 tick 进一次(60/s)。颜色输入指纹未变 → 复用上帧解析结果,
+        //   不再每 tick 重跑 MKColorFromHex(NSScanner/NSCharacterSet/UIColor 分配)。
+        NSString *colKey = [NSString stringWithFormat:@"%@|%@", custom ?: @"", preset ?: @""];
+        UIColor *col = nil;
+        if (self.mkHeroColor && [self.mkHeroColorKey isEqualToString:colKey]) {
+            col = self.mkHeroColor;
+        } else {
+            // v2.0.66.148: 自定义色无效 → 退回预设色, 与 Tweak 实际显示一致
+            col = (custom.length > 0) ? MKColorFromHex(custom) : nil;
+            if (!col) col = MKColorFromHex(preset);
+            if (!col) col = [UIColor systemGreenColor];
+            self.mkHeroColorKey = colKey;
+            self.mkHeroColor = col;
+        }
         NSInteger mode = [[self readValueForKey:@"colorMode" default:@0 expectedClass:[NSNumber class]] integerValue];
         CGFloat opacity = [[self readValueForKey:@"opacity" default:@1.0f expectedClass:[NSNumber class]] floatValue];
 
-        // 预览指示点 = 当前生效色
-        self.previewIndicator.backgroundColor = col;
-        self.previewIndicator.alpha = opacity;
-        // v2.0.66.84: 角标弧线同色同透明度
-        self.previewBadge.strokeColor = col.CGColor;
-        self.previewBadge.opacity     = opacity;
-        // 图标也用强调色，整体更协调
-        self.previewIcon.backgroundColor = col;
-
-        NSInteger locMode = MKEffectiveMode(); // v2.0.66.122: 非混搭读主模式, 混搭读主屏子键
-        if (locMode == 1) {
-            NSInteger corner = [[self readValueForKey:@"badgeCorner" default:@0 expectedClass:[NSNumber class]] integerValue];
-            NSArray *names = @[@"左上", @"右上", @"左下", @"右下"];
-            NSString *cn = (corner >= 0 && corner < 4) ? names[corner] : names[0];
-            self.previewTitle.text   = @"实时预览 · 角标模式";
-            self.previewCaption.text = (mode == 1)
-                ? [NSString stringWithFormat:@"%@角 · 主色调近似", cn]
-                : [NSString stringWithFormat:@"%@角 · 名称保留", cn];
-        } else if (locMode == 4) {
-            BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
-            self.previewTitle.text   = @"实时预览 · 侧边竖条";
-            self.previewCaption.text = [NSString stringWithFormat:@"%@侧 · 名称保留", left ? @"左" : @"右"];
-        } else if (mode == 1) {
-            self.previewTitle.text   = @"实时预览 · 主色调";
-            self.previewCaption.text = @"主色调模式下为近似预览";
-        } else {
-            self.previewTitle.text   = @"实时预览";
-            self.previewCaption.text = @"当前配置随设置变化";
+        // v2.0.66.164: 颜色未变(缓存复用 = 同一对象)不重写视图; previewBadge 的层属性写入包
+        //   CATransaction 禁隐式动画(独立 CAShapeLayer 否则每次写都起 0.25s 动画)。
+        if (self.mkAppliedColor != col) {
+            self.mkAppliedColor = col;
+            self.previewIndicator.backgroundColor = col;
+            self.previewIcon.backgroundColor = col;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            self.previewBadge.strokeColor = col.CGColor;
+            [CATransaction commit];
+        }
+        // 透明度未变不写(免无谓重绘)
+        if (fabs(self.previewIndicator.alpha - opacity) > 0.0005f) self.previewIndicator.alpha = opacity;
+        if (fabs(self.previewBadge.opacity - opacity) > 0.0005f) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            self.previewBadge.opacity = opacity;
+            [CATransaction commit];
         }
 
-        // 强调色联动：开关/滑块跟随指示器颜色
-        if ([self.view respondsToSelector:@selector(setTintColor:)]) {
+        // 强调色联动：开关/滑块跟随指示器颜色。v2.0.66.164: 颜色未变不赋值 —— tintColor 写入
+        //   会触发整棵视图树 tint 传播, 原来拖任意滑块每 tick 都白跑一次。
+        if ([self.view respondsToSelector:@selector(setTintColor:)] && ![self.view.tintColor isEqual:col]) {
             self.view.tintColor = col;
         }
 
-        [self layoutHero];
+        // v2.0.66.164: 标题/副标题按输入指纹(模式/分区/角点等)缓存, 未变不再每 tick 重写 UILabel.text。
+        NSInteger locMode = MKEffectiveMode(); // v2.0.66.122: 非混搭读主模式, 混搭读主屏子键
+        if (locMode == 1) {
+            NSInteger corner = [[self readValueForKey:@"badgeCorner" default:@0 expectedClass:[NSNumber class]] integerValue];
+            NSString *capKey = [NSString stringWithFormat:@"1|%ld|%ld", (long)mode, (long)corner];
+            if (![self.mkCaptionKey isEqualToString:capKey]) {
+                self.mkCaptionKey = capKey;
+                NSArray *names = @[@"左上", @"右上", @"左下", @"右下"];
+                NSString *cn = (corner >= 0 && corner < 4) ? names[corner] : names[0];
+                self.previewTitle.text   = @"实时预览 · 角标模式";
+                self.previewCaption.text = (mode == 1)
+                    ? [NSString stringWithFormat:@"%@角 · 主色调近似", cn]
+                    : [NSString stringWithFormat:@"%@角 · 名称保留", cn];
+            }
+        } else if (locMode == 4) {
+            BOOL left = [[self readValueForKey:@"sidePosition" default:@0 expectedClass:[NSNumber class]] boolValue];
+            NSString *capKey = [NSString stringWithFormat:@"4|%d", left ? 1 : 0];
+            if (![self.mkCaptionKey isEqualToString:capKey]) {
+                self.mkCaptionKey = capKey;
+                self.previewTitle.text   = @"实时预览 · 侧边竖条";
+                self.previewCaption.text = [NSString stringWithFormat:@"%@侧 · 名称保留", left ? @"左" : @"右"];
+            }
+        } else {
+            NSString *capKey = [NSString stringWithFormat:@"%ld|%ld", (long)locMode, (long)mode];
+            if (![self.mkCaptionKey isEqualToString:capKey]) {
+                self.mkCaptionKey = capKey;
+                if (mode == 1) {
+                    self.previewTitle.text   = @"实时预览 · 主色调";
+                    self.previewCaption.text = @"主色调模式下为近似预览";
+                } else {
+                    self.previewTitle.text   = @"实时预览";
+                    self.previewCaption.text = @"当前配置随设置变化";
+                }
+            }
+        }
+
+        // v2.0.66.164: 重活(可见行扫描/卡片几何)节流到 ~16ms —— 拖滑块时不必每 tick 重排；
+        //   预览指示器几何(dotSize/barWidth/badge* 全部随滑块变)仍每 tick 重算。
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - self.mkLastChromeTS >= 0.016) {
+            self.mkLastChromeTS = now;
+            [self layoutHeroChrome];
+        }
+        [self updateIndicatorFrame];
     } @catch (NSException *e) {}
 }
 
@@ -1013,7 +1078,13 @@ static NSString *MKSliderDisplayValue(PSSpecifier *spec, id current) {
             v = v.superview;
         }
         if (!cell) return;
-        // 1) 转发给原生滑块(它在 PSSliderCell 里挂着真正的持久化 target)
+        // 1) 取 specifier(转发原生滑块与兜底直写都要用到)
+        PSSpecifier *spec = nil;
+        if ([cell respondsToSelector:@selector(specifier)]) {
+            id s = [(NSObject *)cell specifier];
+            if ([s isKindOfClass:[PSSpecifier class]]) spec = (PSSpecifier *)s;
+        }
+        // 2) 转发给原生滑块(它在 PSSliderCell 里挂着真正的持久化 target)
         UISlider *orig = nil;
         @try {
             if ([cell respondsToSelector:@selector(control)]) {
@@ -1026,13 +1097,13 @@ static NSString *MKSliderDisplayValue(PSSpecifier *spec, id current) {
             [orig sendActionsForControlEvents:UIControlEventValueChanged];
             // 若 PSSliderCell 在自己的处理器里做了分段吸附, 把吸附结果回贴到自建滑块
             if (fabs(orig.value - sender.value) > 0.0001f) sender.value = orig.value;
+        } else if (spec) {
+            // v2.0.66.165 (S3): 原生滑块拿不到时不再静默丢值 —— 旧逻辑这一支直接跳过: 自建滑块能拖、
+            //   右上角数字会变, 但偏好从未写入(Darwin 通知也没发) → 头图/桌面预览不动、退出重进回弹,
+            //   且无日志无崩溃。现直接走控制器自己的写值链路(写偏好 + 广播 + 头图刷新), 与原生链路等价。
+            [self setPreferenceValue:@(sender.value) specifier:spec];
         }
-        // 2) 同步右上角数值
-        PSSpecifier *spec = nil;
-        if ([cell respondsToSelector:@selector(specifier)]) {
-            id s = [(NSObject *)cell specifier];
-            if ([s isKindOfClass:[PSSpecifier class]]) spec = (PSSpecifier *)s;
-        }
+        // 3) 同步右上角数值
         for (UIView *sub in [cell.contentView subviews]) {
             if (sub.tag == 8611 && [sub isKindOfClass:[UILabel class]]) {
                 ((UILabel *)sub).text = MKSliderDisplayValue(spec, @(sender.value));
@@ -1437,7 +1508,12 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         (__bridge CFStringRef)kPrefsDomain);
     if (v) {
         id result = (__bridge_transfer id)v;
-        return result;
+        // v2.0.66.165 (S4): 类型校验 —— 本页的键只有两类: 开关/下拉/滑块是 NSNumber, 颜色与自定义色
+        //   两个编辑行是 NSString。plist 若被写进错误类型(dict/array/data…), 原样返回会让
+        //   PSSliderCell/PSSwitchTableCell 直接对其 floatValue/boolValue → unrecognized selector,
+        //   打开设置页即崩(还进不到页面点「恢复默认」自救)。不合法一律退回 specifier 的 default,
+        //   与上面的 -readValueForKey:default:expectedClass: 同口径。
+        if ([result isKindOfClass:[NSNumber class]] || [result isKindOfClass:[NSString class]]) return result;
     }
     return [specifier propertyForKey:@"default"];
 }
