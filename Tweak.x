@@ -308,6 +308,14 @@ static void MKWriteOwnedRestore(UIView *label, BOOL animated) {
     sMKOurWrite = prevW;
     MKSetLabelOwnBits(label, 0);
 }
+// v2.0.66.158: Dock 容器类名判定 —— 原生 Dock 为 SBDockView/SBDockIconListView;
+//   装 Lucent / FloatingDockXVI 等开启 iPad 悬浮 Dock 的插件后, Dock 图标容器变成
+//   SBFloatingDockIconListView(: SBDockIconListView, 类名前缀是 SBFloatingDock 不是 SBDock),
+//   只认 "SBDock" 前缀会取不到容器 → MKOverlayForContainer(nil) → Dock 永远没有指示器。
+static BOOL MKClassNameIsDock(const char *cls) {
+    if (!cls) return NO;
+    return strncmp(cls, "SBDock", 5) == 0 || strncmp(cls, "SBFloatingDock", 14) == 0;
+}
 static UIView *MKContainerForIconView(UIView *iv) {
     if (!iv) return nil;
     UIView *anc = iv.superview;
@@ -322,7 +330,7 @@ static UIView *MKContainerForIconView(UIView *iv) {
             // MKContainerForIconView 在 MKUpdate（每个图标每次布局）热路径被调用，原写法每层祖先分配 NSString。
             const char *cls = class_getName([anc class]);
             if (strncmp(cls, "SBIconListView", 13) == 0 ||
-                strncmp(cls, "SBDock", 5) == 0 ||
+                MKClassNameIsDock(cls) ||
                 strcmp(cls, "SBRootFolderView") == 0 ||
                 strcmp(cls, "SBIconController") == 0) {
                 fallback = anc;
@@ -341,7 +349,7 @@ static BOOL MKIsIconInFolder(UIView *iv) {
     // 主屏(SBIconScrollView) / Dock(SBDock*) 之外的容器即文件夹内容器(SBFloatyFolderScrollView 等)。
     // 不依赖 isKindOfClass:UIScrollView —— Dock 的 SBDockIconListView 未必是 scrollView 子类，
     // 误判会让 Dock 后台 App 被当成文件夹内而不显指示器（1.6.65 已修好的 Dock 回退）。
-    BOOL isHomeOrDock = [cls isEqualToString:@"SBIconScrollView"] || [cls hasPrefix:@"SBDock"];
+    BOOL isHomeOrDock = [cls isEqualToString:@"SBIconScrollView"] || [cls hasPrefix:@"SBDock"] || [cls hasPrefix:@"SBFloatingDock"];
     if (isHomeOrDock) return NO;
     // v2.0.11: 长按 App 弹出的 FloatyFolder(SBFloatyFolderScrollView) 是一种「文件夹打开态」，
     // 但它不走 SBFolderController、不会把 sFolderOpen 置 YES、还常被 FOLDER-WATCHDOG 复位成 NO。
@@ -363,7 +371,7 @@ static MKSection MKSectionForIconView(UIView *iv) {
     if (!iv) return MKSectionHome;
     UIView *c = MKContainerForIconView(iv);
     NSString *cls = c ? NSStringFromClass([c class]) : @"";
-    if ([cls hasPrefix:@"SBDock"]) return MKSectionDock;
+    if ([cls hasPrefix:@"SBDock"] || [cls hasPrefix:@"SBFloatingDock"]) return MKSectionDock;
     if ([cls isEqualToString:@"SBIconScrollView"]) return MKSectionHome;
     return MKSectionFolder;
 }
@@ -2594,7 +2602,8 @@ static CGRect sDockFrame = {{0,0},{0,0}}; // 编译期常量初始化(不能用 
 static void MKUpdateDockFrame(void) {
     @try {
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            UIView *dock = MKFindDescendantView(w, @"SBDockIconListView");
+            UIView *dock = MKFindDescendantView(w, @"SBFloatingDockIconListView");
+            if (!dock) dock = MKFindDescendantView(w, @"SBDockIconListView");
             if (!dock) dock = MKFindDescendantView(w, @"SBDockView");
             if (dock) { sDockFrame = [dock convertRect:dock.bounds toView:nil]; return; }
         }
@@ -3544,7 +3553,7 @@ static void MKUpdate(SBIconView *self) {
             UIView *fContainer = MKContainerForIconView((UIView *)self);
             // v2.0.66.34-perf: 零分配版——class_getName() 直接拿 C 字符串，省掉每次 MKUpdate 的 NSString 分配。
             const char *fContainerCls = fContainer ? class_getName([fContainer class]) : "";
-            BOOL fIsHomeOrDock = (strcmp(fContainerCls, "SBIconScrollView") == 0) || (strncmp(fContainerCls, "SBDock", 5) == 0);
+            BOOL fIsHomeOrDock = (strcmp(fContainerCls, "SBIconScrollView") == 0) || MKClassNameIsDock(fContainerCls);
             if (!fIsHomeOrDock) {
                 
                 return;
@@ -3749,7 +3758,8 @@ static void MKUpdate(SBIconView *self) {
                 if (sFolderClosing && mkCont) {
                     NSString *mkContCls = NSStringFromClass([mkCont class]);
                     BOOL mkIsHomeOrDock = [mkContCls isEqualToString:@"SBIconScrollView"]
-                                          || [mkContCls hasPrefix:@"SBDock"];
+                                          || [mkContCls hasPrefix:@"SBDock"]
+                                          || [mkContCls hasPrefix:@"SBFloatingDock"];
                     mkInFolderLive = !mkIsHomeOrDock;
                 }
                 // v2.0.66.32: 移除 (mkNow - sLockAt <= 0.7) 锁后宽限 —— 解锁信号一到(sLocked=NO)
@@ -6124,7 +6134,8 @@ static void MKRefreshFolderIcons(void) {
         for (UIWindow *w in wins) {
             UIView *home = MKFindDescendantView(w, @"SBIconScrollView");
             if (home) { sawHome = YES; total += MKUpdateFolderIconsUnder(home, ivCls); }
-            UIView *dock = MKFindDescendantView(w, @"SBDockIconListView");
+            UIView *dock = MKFindDescendantView(w, @"SBFloatingDockIconListView");
+            if (!dock) dock = MKFindDescendantView(w, @"SBDockIconListView");
             if (!dock) dock = MKFindDescendantView(w, @"SBDockView");
             if (dock) total += MKUpdateFolderIconsUnder(dock, ivCls);
         }
